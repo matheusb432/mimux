@@ -556,6 +556,14 @@ impl CellRenderer {
         }
     }
 
+    /// Run a compatible first shader's lighting separately at this minimum interval.
+    /// Text and the rest of the shader stack still follow each draw.
+    pub fn set_background_interval(&mut self, interval: Option<std::time::Duration>) {
+        if let Some(passes) = self.custom_shaders.as_mut() {
+            passes.background_interval = interval;
+        }
+    }
+
     /// Frees the image textures of every tab whose cells' [identity](TerminalCells::identity)
     /// `live` no longer names, as when a tab closes.
     pub fn retain_images(&mut self, gl: &glow::Context, live: impl Fn(u64) -> bool) {

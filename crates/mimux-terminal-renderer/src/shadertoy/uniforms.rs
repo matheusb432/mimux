@@ -51,6 +51,18 @@ pub(crate) struct ShadertoyUniforms {
 
 const _: () = assert!(size_of::<ShadertoyUniforms>() == 4496);
 
+#[cfg(any(target_os = "linux", test))]
+impl ShadertoyUniforms {
+    /// Use the age the shader saw, so the last frame erases the trail even if
+    /// the animation deadline passes while drawing the previous frame.
+    pub(crate) fn cursor_animation_active(&self, duration: Duration) -> bool {
+        self.cursor_visible != 0
+            && self.current_cursor[2].min(self.current_cursor[3]) > 0.0
+            && self.previous_cursor[2].min(self.previous_cursor[3]) > 0.0
+            && self.time - self.cursor_change_time < duration.as_secs_f32()
+    }
+}
+
 /// Ghostty never measures the frame rate and reports this constant.
 const FRAME_RATE: f32 = 60.0;
 const NANOSECONDS_PER_SECOND: f32 = 1_000_000_000.0;

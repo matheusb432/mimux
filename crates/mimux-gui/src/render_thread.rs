@@ -640,7 +640,10 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
                 self.drawing.shader_animates(&self.view),
                 drawn.shader_output,
             ),
-            self.view.config.ghostty.custom_shader_fps,
+            (
+                self.view.config.ghostty.custom_shader_fps,
+                self.view.shader_power,
+            ),
             self.view.refresh_millihertz,
             *self.clock_ticks.borrow(),
             now,

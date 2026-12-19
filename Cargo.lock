@@ -8044,6 +8044,7 @@ dependencies = [
  "futures-util",
  "gdk4-wayland",
  "gdk4-x11",
+ "gio",
  "glow",
  "gtk4",
  "gtl-client",

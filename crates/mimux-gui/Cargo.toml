@@ -25,6 +25,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 # Find GDK's own EGL display, which the terminal canvas draws on.
 gdk4-wayland = { version = "0.11.5", features = ["egl", "v4_4"] }
 gdk4-x11 = { version = "0.11.5", features = ["egl", "v4_4"] }
+gio = { version = "0.22.10", features = ["v2_70"] }
 glow = { workspace = true }
 gtk4 = { version = "0.11.5", features = ["v4_14"] }
 gtl-client = { workspace = true }

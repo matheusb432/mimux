@@ -17,7 +17,7 @@ mod spirv_cross;
 mod tests;
 pub(crate) mod uniforms;
 
-use std::ffi::CString;
+use std::{ffi::CString, time::Duration};
 
 use thiserror::Error;
 
@@ -30,6 +30,33 @@ pub struct CustomShader {
     glsl: String,
     animated: bool,
     may_discard: bool,
+    cursor_region: Option<CursorRegion>,
+    pub(crate) background: bool,
+}
+
+/// The author guarantees a copy of the input outside this cursor effect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CursorRegion {
+    Trail(Duration),
+    Local { margin_cells: u16 },
+}
+
+impl CursorRegion {
+    fn from_source(source: &[u8]) -> Option<Self> {
+        let header = std::str::from_utf8(source.split(|byte| *byte == b'\n').next()?).ok()?;
+        let (kind, argument) = header
+            .trim_end()
+            .strip_prefix("// mimux: ")?
+            .split_once(' ')?;
+        let value = argument.parse::<std::num::NonZeroU16>().ok()?.get();
+        match kind {
+            "cursor-trail-ms" => Some(Self::Trail(Duration::from_millis(u64::from(value)))),
+            "cursor-local-cells" => Some(Self::Local {
+                margin_cells: value,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// What glslang was doing when it rejected a shader.
@@ -83,15 +110,42 @@ impl CustomShader {
         let mut full = Vec::with_capacity(PRELUDE.len() + 2 + source.len());
         full.extend_from_slice(PRELUDE.as_bytes());
         full.extend_from_slice(b"\n\n");
+        let background = source
+            .split(|byte| *byte == b'\n')
+            .next()
+            .is_some_and(|line| {
+                line.strip_suffix(b"\r").unwrap_or(line) == b"// mimux: background"
+            });
+        if background {
+            full.extend_from_slice(b"#define MIMUX_BACKGROUND 1\n");
+        }
         full.extend_from_slice(source);
         let full = CString::new(full).map_err(|_| CustomShaderError::Nul)?;
         let spirv = glslang::spirv_from_glsl(&full)?;
         let compiled = spirv_cross::glsl_from_spirv(&spirv)?;
+        let may_discard = spirv_may_discard(&spirv);
         Ok(Self {
             glsl: compiled.glsl,
             animated: compiled.animated,
-            may_discard: spirv_may_discard(&spirv),
+            may_discard,
+            background: background && !may_discard,
+            cursor_region: if may_discard {
+                None
+            } else {
+                CursorRegion::from_source(source)
+            },
         })
+    }
+
+    pub(crate) fn cursor_region(&self) -> Option<CursorRegion> {
+        self.cursor_region
+    }
+
+    pub(crate) fn cursor_animation_duration(&self) -> Option<Duration> {
+        match self.cursor_region() {
+            Some(CursorRegion::Trail(duration)) => Some(duration),
+            _ => None,
+        }
     }
 
     /// The GLSL 430 fragment shader.

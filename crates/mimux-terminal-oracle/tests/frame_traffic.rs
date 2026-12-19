@@ -648,6 +648,92 @@ fn traffic_with(sources: &[&str], check_against_new_renderer: bool) -> Option<Ve
 }
 
 #[test]
+fn cached_lighting_preserves_updated_text_and_rebuilds_after_release() {
+    let Ok(_headless) = HeadlessGl::new() else {
+        return;
+    };
+    let gl = counted_gl();
+    let source = "// mimux: background
+        #ifdef MIMUX_BACKGROUND
+        layout(binding = 2) uniform sampler2D light;
+        #endif
+        void mainImage(out vec4 color, in vec2 position) {
+            vec3 lighting = vec3(1.0, 0.0, 0.0);
+            #ifdef MIMUX_BACKGROUND
+            if (iChannelResolution[1].x < 0.0) { color = vec4(lighting, 1.0); return; }
+            if (iChannelResolution[1].x > 0.0) lighting = texelFetch(light, ivec2(position), 0).rgb;
+            #endif
+            color = texture(iChannel0, position / iResolution.xy);
+            color.rgb += lighting * 0.25;
+        }";
+    let mut reference = Vec::new();
+    for interval in [None, Some(std::time::Duration::from_secs(60))] {
+        let Some(grid) = font_grid() else { return };
+        let mut window = Window::new(&gl, grid, &[source, SHADERS[0]]);
+        window.renderer.set_background_interval(interval);
+        window.draw("initial", 0);
+        window.engine.feed(b"fresh text");
+        window.draw("changed", 1);
+        window.renderer.release_frame_textures(&gl);
+        window.draw("resumed", 2);
+        if reference.is_empty() {
+            reference = window.records;
+        } else {
+            for (index, (full, cached)) in reference.iter().zip(&window.records).enumerate() {
+                assert_eq!(full.pixels_sha256, cached.pixels_sha256);
+                assert_eq!(
+                    cached.traffic.draw_arrays,
+                    full.traffic.draw_arrays + u64::from(index != 1)
+                );
+            }
+        }
+        window.renderer.destroy(&gl);
+        window.target.destroy(&gl);
+    }
+}
+
+#[test]
+fn limiting_a_cursor_pass_preserves_the_whole_picture_after_motion_and_hiding() {
+    let Ok(_headless) = HeadlessGl::new() else {
+        return;
+    };
+    let gl = counted_gl();
+    let source = "void mainImage(out vec4 color, in vec2 position) {
+        color = textureLod(iChannel0, position / iResolution.xy, 0.0);
+        if (iCursorVisible != 0 && distance(position, iCurrentCursor.xy) < 5.0)
+            color.rgb = vec3(1.0, 0.0, 0.0);
+    }";
+    let limited = format!("// mimux: cursor-local-cells 2\n{source}");
+    let mut reference = Vec::new();
+    for shader in [source, limited.as_str()] {
+        let Some(grid) = font_grid() else { return };
+        let mut window = Window::new(&gl, grid, &[SHADERS[0], shader]);
+        window.draw("middle", 0);
+        window.engine.feed(b"\x1b[1;1H");
+        window.draw("corner", 1);
+        window.engine.feed(b"\x1b[?25l");
+        window.draw("hidden", 2);
+        if reference.is_empty() {
+            reference = window.records;
+        } else {
+            for (full, clipped) in reference.iter().zip(&window.records) {
+                assert_eq!(full.pixels_sha256, clipped.pixels_sha256);
+            }
+            assert_eq!(
+                window.records[0].traffic.draw_arrays,
+                reference[0].traffic.draw_arrays + 1
+            );
+            assert_eq!(
+                window.records[2].traffic.draw_arrays,
+                reference[2].traffic.draw_arrays
+            );
+        }
+        window.renderer.destroy(&gl);
+        window.target.destroy(&gl);
+    }
+}
+
+#[test]
 fn resuming_after_releasing_frame_textures_matches_uninterrupted_drawing() {
     let Ok(_headless) = HeadlessGl::new() else {
         return;

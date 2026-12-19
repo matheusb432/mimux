@@ -45,6 +45,7 @@ use mimux_terminal_renderer::{
 };
 
 const MILLIHERTZ_PER_HERTZ: u64 = 1_000;
+const SAVER_FPS_MAX: u64 = 30;
 const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 /// A refresh's period in microseconds times its rate in millihertz.
 const MICROSECOND_MILLIHERTZ_PER_REFRESH: u64 = MICROSECONDS_PER_SECOND * MILLIHERTZ_PER_HERTZ;
@@ -75,6 +76,45 @@ pub(crate) fn shader_frame_interval(
     Some(Duration::from_micros(
         divisor * MICROSECOND_MILLIHERTZ_PER_REFRESH / refresh,
     ))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ShaderPower {
+    Normal,
+    Saver,
+}
+
+impl ShaderPower {
+    pub(crate) fn background_interval(self, clock: ShaderClock) -> Option<Duration> {
+        match (self, clock) {
+            (Self::Normal, _) => None,
+            // Aim for alternate animation ticks, allowing for frame clock jitter.
+            (Self::Saver, ShaderClock::Advance) => Some(Duration::from_millis(50)),
+            // Let typing skip a lighting update. Sustained output can keep pushing
+            // the next animation tick back, so bound how long its light stands still.
+            (Self::Saver, ShaderClock::Hold) => Some(Duration::from_millis(100)),
+        }
+    }
+
+    fn interval(self, rate: ShaderFrameRate, refresh: Option<NonZeroU32>) -> Duration {
+        let configured =
+            shader_frame_interval(rate, refresh).unwrap_or_else(|| refresh_interval(refresh));
+        if matches!(self, Self::Normal) {
+            return configured;
+        }
+        // Round the divisor up so a 144 Hz screen runs at 28.8 fps instead of 36.
+        let minimum = refresh.map_or_else(
+            || Duration::from_micros(MICROSECONDS_PER_SECOND / SAVER_FPS_MAX),
+            |refresh| {
+                let refresh = u64::from(refresh.get());
+                let divisor = refresh.div_ceil(
+                    SAVER_FPS_MAX * (MILLIHERTZ_PER_HERTZ + REFRESH_TOLERANCE_MILLIHERTZ_PER_HERTZ),
+                );
+                Duration::from_micros(divisor * MICROSECOND_MILLIHERTZ_PER_REFRESH / refresh)
+            },
+        );
+        configured.max(minimum)
+    }
 }
 
 /// A moment in microseconds since a [`ShaderPacing`] began.
@@ -253,7 +293,7 @@ impl ShaderPacing {
     pub(crate) fn frame_drawn(
         &mut self,
         (animating, output): (bool, CustomShaderOutput),
-        rate: ShaderFrameRate,
+        (rate, power): (ShaderFrameRate, ShaderPower),
         refresh_millihertz: Option<NonZeroU32>,
         ticks: FrameClockTicks,
         now: Instant,
@@ -269,7 +309,7 @@ impl ShaderPacing {
         }
         self.owed = false;
         let refresh = refresh_interval(refresh_millihertz);
-        let interval = shader_frame_interval(rate, refresh_millihertz).unwrap_or(refresh);
+        let interval = power.interval(rate, refresh_millihertz);
         let monotonic = self.monotonic(now);
         if let Some(latest) = self.latest_cycle(ticks, monotonic, refresh) {
             let due = shader_frame_shown_cycle(latest, monotonic, refresh).after(interval);
@@ -331,6 +371,38 @@ pub(crate) fn refresh_interval(refresh_millihertz: Option<NonZeroU32>) -> Durati
     refresh_millihertz.map_or(REFRESH_UNKNOWN_INTERVAL, |refresh| {
         Duration::from_micros(MICROSECOND_MILLIHERTZ_PER_REFRESH / u64::from(refresh.get()))
     })
+}
+
+pub(crate) struct PowerProfileWatch {
+    monitor: gio::PowerProfileMonitor,
+    handler: Option<glib::SignalHandlerId>,
+}
+
+impl PowerProfileWatch {
+    pub(crate) fn follow(changed: impl Fn(ShaderPower) + 'static) -> Self {
+        let monitor = gio::PowerProfileMonitor::get_default();
+        let publish = move |monitor: &gio::PowerProfileMonitor| {
+            changed(if monitor.is_power_saver_enabled() {
+                ShaderPower::Saver
+            } else {
+                ShaderPower::Normal
+            });
+        };
+        publish(&monitor);
+        let handler = monitor.connect_power_saver_enabled_notify(publish);
+        Self {
+            monitor,
+            handler: Some(handler),
+        }
+    }
+}
+
+impl Drop for PowerProfileWatch {
+    fn drop(&mut self) {
+        if let Some(handler) = self.handler.take() {
+            self.monitor.disconnect(handler);
+        }
+    }
 }
 
 /// Follows the refresh of the monitor showing a surface, as GDK reports the surface entering and
@@ -450,6 +522,37 @@ mod tests {
     /// A repeatable spread over `0..=jitter_max_us`, standing in for a loaded main loop.
     const fn spread(frame: u64, step: u64, jitter_max_us: u64) -> u64 {
         frame * step % (jitter_max_us + 1)
+    }
+
+    #[test]
+    fn input_can_reuse_lighting_until_the_next_animation_tick() {
+        let advance = ShaderPower::Saver.background_interval(ShaderClock::Advance);
+        let input = ShaderPower::Saver.background_interval(ShaderClock::Hold);
+        assert!(input > advance);
+        assert_eq!(
+            ShaderPower::Normal.background_interval(ShaderClock::Hold),
+            None
+        );
+    }
+
+    #[test]
+    fn power_saver_caps_animation_to_whole_refreshes_and_keeps_slower_rates() {
+        for (refresh, rate, expected_us) in [
+            (60_000, target(60), 33_333),
+            (144_000, ShaderFrameRate::Uncapped, 34_722),
+            (60_020, target(60), 33_322),
+            (60_000, target(15), 66_666),
+            (24_000, target(60), 41_666),
+            (0, ShaderFrameRate::Uncapped, 33_333),
+            (0, target(10), 100_000),
+        ] {
+            let interval = ShaderPower::Saver.interval(rate, millihertz(refresh));
+            assert_eq!(interval.as_micros(), expected_us);
+        }
+        assert_eq!(
+            ShaderPower::Normal.interval(target(60), millihertz(144_000)),
+            Duration::from_micros(13_888)
+        );
     }
 
     #[test]
@@ -655,7 +758,7 @@ mod tests {
                 let drawn = heard + Duration::from_micros(spread(cycle, 2_017, refresh_us / 4));
                 pacing.frame_drawn(
                     (true, CustomShaderOutput::Drawn),
-                    rate,
+                    (rate, ShaderPower::Normal),
                     refresh_millihertz,
                     ticks,
                     drawn,
@@ -704,7 +807,7 @@ mod tests {
         let typed = cycle(1) + Duration::from_micros(refresh_us / 3);
         pacing.frame_drawn(
             (true, CustomShaderOutput::Drawn),
-            target(60),
+            (target(60), ShaderPower::Normal),
             refresh,
             ticks,
             typed,
@@ -731,7 +834,7 @@ mod tests {
         ticks.cycle_started(painted);
         pacing.frame_drawn(
             (true, CustomShaderOutput::Drawn),
-            target(60),
+            (target(60), ShaderPower::Normal),
             refresh,
             ticks,
             drawn,
@@ -762,7 +865,7 @@ mod tests {
         let drawn = start + Duration::from_micros(refresh_us + 2_000);
         pacing.frame_drawn(
             (true, CustomShaderOutput::Drawn),
-            target(60),
+            (target(60), ShaderPower::Normal),
             refresh,
             ticks,
             drawn,
@@ -774,7 +877,7 @@ mod tests {
         assert!(pacing.take_due(backstop));
         pacing.frame_drawn(
             (true, CustomShaderOutput::Drawn),
-            target(60),
+            (target(60), ShaderPower::Normal),
             refresh,
             ticks,
             backstop,
@@ -798,7 +901,7 @@ mod tests {
         let idle = FrameClockTicks::default();
         pacing.frame_drawn(
             (true, CustomShaderOutput::Drawn),
-            target(60),
+            (target(60), ShaderPower::Normal),
             refresh,
             idle,
             drawn,
@@ -807,7 +910,7 @@ mod tests {
         for after_ms in [3, 9, 14] {
             pacing.frame_drawn(
                 (true, CustomShaderOutput::Held),
-                target(60),
+                (target(60), ShaderPower::Normal),
                 refresh,
                 idle,
                 drawn + Duration::from_millis(after_ms),
@@ -838,7 +941,7 @@ mod tests {
         let drawn = start + Duration::from_micros(refresh_us + 2_000);
         pacing.frame_drawn(
             (true, CustomShaderOutput::Drawn),
-            target(30),
+            (target(30), ShaderPower::Normal),
             refresh,
             ticks,
             drawn,
@@ -851,7 +954,7 @@ mod tests {
         assert_eq!(pacing.clock(true), ShaderClock::Advance);
         pacing.frame_drawn(
             (true, CustomShaderOutput::Drawn),
-            target(30),
+            (target(30), ShaderPower::Normal),
             refresh,
             ticks,
             heard,
@@ -860,7 +963,7 @@ mod tests {
 
         pacing.frame_drawn(
             (false, CustomShaderOutput::Drawn),
-            target(30),
+            (target(30), ShaderPower::Normal),
             refresh,
             ticks,
             heard,

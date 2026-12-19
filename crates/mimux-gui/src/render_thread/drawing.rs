@@ -389,6 +389,8 @@ impl<Id: Copy + Eq + Hash> SurfaceDrawing<Id> {
                 left: padding.left,
             },
         };
+        gpu.renderer
+            .set_background_interval(view.shader_power.background_interval(shader_clock));
         let shader_output = gpu.draw(
             &font.cell_frame(&tab.cells, surface, (glass, panes), shader_clock),
             probe,

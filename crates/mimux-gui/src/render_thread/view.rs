@@ -18,6 +18,7 @@ use super::frames::FrameHandoff;
 use crate::{
     frame_probe::FrameProbe,
     glass_look::{BandGlass, ColumnGlass, PanelGlass},
+    shader_animation::ShaderPower,
     shader_workshop::ShaderLinker,
     surface_layout::{StartColumn, SurfaceMetrics, SurfacePixels, surface_layout_below},
     terminal_config::TerminalConfig,
@@ -144,6 +145,7 @@ pub(crate) struct RenderView<Id> {
     pub(crate) visible: bool,
     /// The refresh of the monitor showing the canvas, which paces animated custom shaders.
     pub(crate) refresh_millihertz: Option<NonZeroU32>,
+    pub(crate) shader_power: ShaderPower,
     pub(crate) handoff: FrameHandoff,
     /// Links new custom shaders' programs, while the window has a shader workshop.
     pub(crate) workshop: Option<ShaderLinker>,
@@ -170,6 +172,7 @@ impl<Id: Copy> Clone for RenderView<Id> {
             listed_tabs: Arc::clone(&self.listed_tabs),
             visible: self.visible,
             refresh_millihertz: self.refresh_millihertz,
+            shader_power: self.shader_power,
             handoff: self.handoff,
             workshop: self.workshop.clone(),
             probe: self.probe.clone(),
@@ -229,6 +232,7 @@ impl<Id> RenderView<Id> {
             listed_tabs: Arc::default(),
             visible: false,
             refresh_millihertz: None,
+            shader_power: ShaderPower::Normal,
             handoff,
             workshop: None,
             probe: None,

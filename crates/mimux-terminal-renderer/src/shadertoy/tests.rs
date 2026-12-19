@@ -327,6 +327,34 @@ fn the_cursor_rectangle_is_measured_up_from_the_surface_bottom() {
 }
 
 #[test]
+fn a_trail_ticks_until_the_first_settled_frame_and_restarts_on_motion() {
+    let mut state = ShaderUniformState::new();
+    let start = Instant::now();
+    let duration = Duration::from_millis(500);
+    let active = |state: &ShaderUniformState| state.uniforms().cursor_animation_active(duration);
+    state.set_cursor_moving(true);
+    state.update_for_frame(start, surface(), Some(block_cursor(0, 0)));
+    assert!(!active(&state));
+
+    let moved = start + Duration::from_secs(1);
+    state.update_for_frame(moved, surface(), Some(block_cursor(1, 0)));
+    assert!(active(&state));
+    state.set_cursor_moving(false);
+    assert!(!active(&state));
+    state.set_cursor_moving(true);
+    state.update_for_frame(moved + Duration::from_millis(499), surface(), None);
+    assert!(active(&state));
+    state.update_for_frame(moved + duration, surface(), None);
+    assert!(!active(&state));
+    state.update_for_frame(
+        start + Duration::from_secs(10),
+        surface(),
+        Some(block_cursor(2, 0)),
+    );
+    assert!(active(&state));
+}
+
+#[test]
 fn a_moved_or_recolored_cursor_becomes_the_previous_one_at_the_frame_time() {
     let mut state = ShaderUniformState::new();
     let start = Instant::now();
@@ -599,4 +627,32 @@ fn screen_changes_set_colors_visibility_and_the_previous_cursor_style() {
         ),
         (2, 3)
     );
+}
+
+#[test]
+fn cursor_optimizations_require_a_valid_first_line_and_written_pixels() {
+    use super::CursorRegion;
+    let shader = |header: &str| translate(&format!("{header}\n{PASS_THROUGH}")).unwrap();
+    assert_eq!(
+        shader("// mimux: cursor-local-cells 12").cursor_region(),
+        Some(CursorRegion::Local { margin_cells: 12 })
+    );
+    assert_eq!(
+        shader("// mimux: cursor-trail-ms 500").cursor_animation_duration(),
+        Some(Duration::from_millis(500))
+    );
+    for invalid in [
+        "",
+        "// mimux: cursor-local-cells 0",
+        "// mimux: cursor-trail-ms -1",
+        "// mimux: cursor-trail-ms 1000000000",
+        "// other\n// mimux: cursor-local-cells 2",
+    ] {
+        assert_eq!(shader(invalid).cursor_region(), None);
+    }
+    let discard = translate(
+        "// mimux: cursor-local-cells 2\nvoid mainImage(out vec4 c, in vec2 p) { discard; }",
+    )
+    .unwrap();
+    assert_eq!(discard.cursor_region(), None);
 }

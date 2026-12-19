@@ -11,8 +11,12 @@
 //! Ghostty, so a shader samples linear colors when the cells blend linearly and gamma-encoded ones
 //! otherwise; the last pass encodes only into a picture of linear colors.
 
-use std::time::Instant;
+mod background;
+mod cursor_pass;
 
+use std::time::{Duration, Instant};
+
+use cursor_pass::CursorPass;
 use glow::HasContext as _;
 
 use super::{
@@ -35,7 +39,10 @@ const INTERMEDIATES_MAX: usize = 2;
 /// and uniforms they draw with.
 pub(super) struct CustomShaderPasses {
     passes: Vec<ChainPass>,
-    animated: bool,
+    cursor_pass: Option<CursorPass>,
+    has_background: bool,
+    pub(super) background_interval: Option<Duration>,
+    animation: ShaderAnimation,
     uniforms: glow::Buffer,
     sampler: glow::Sampler,
     /// Attaches the cells' texture or the chain texture a pass draws into.
@@ -44,6 +51,31 @@ pub(super) struct CustomShaderPasses {
     state: ShaderUniformState,
     /// The screen last applied to the uniforms, so each change applies once.
     screen_applied: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShaderAnimation {
+    Static,
+    Trail(Duration),
+    Continuous,
+}
+
+impl ShaderAnimation {
+    fn from_shaders(shaders: &[CustomShader]) -> Self {
+        shaders
+            .iter()
+            .filter(|shader| shader.is_animated())
+            .map(CustomShader::cursor_animation_duration)
+            .fold(Self::Static, Self::with_animation)
+    }
+
+    fn with_animation(self, duration: Option<Duration>) -> Self {
+        match (self, duration) {
+            (Self::Continuous, _) | (_, None) => Self::Continuous,
+            (Self::Static, Some(duration)) => Self::Trail(duration),
+            (Self::Trail(previous), Some(duration)) => Self::Trail(previous.max(duration)),
+        }
+    }
 }
 
 /// One shader of the chain.
@@ -64,6 +96,7 @@ struct ChainTextures {
     /// Holds the shaders' intermediate outputs in turn: none for one shader, whose output is the
     /// target, one for two, and two for more, where a pass reads one and writes the other.
     intermediates: Vec<glow::Texture>,
+    light: Option<background::Lighting>,
     width: u32,
     height: u32,
 }
@@ -87,7 +120,10 @@ impl CustomShaderPasses {
             .collect();
         Ok(Self {
             passes,
-            animated: shaders.iter().any(CustomShader::is_animated),
+            cursor_pass: CursorPass::new(gl, shaders),
+            has_background: shaders.first().is_some_and(|shader| shader.background),
+            background_interval: None,
+            animation: ShaderAnimation::from_shaders(shaders),
             uniforms,
             sampler,
             framebuffer,
@@ -135,7 +171,13 @@ impl CustomShaderPasses {
     }
 
     pub(super) fn is_animated(&self) -> bool {
-        self.animated
+        match self.animation {
+            ShaderAnimation::Static => false,
+            ShaderAnimation::Continuous => true,
+            ShaderAnimation::Trail(duration) => {
+                self.state.uniforms().cursor_animation_active(duration)
+            }
+        }
     }
 
     /// Binds the framebuffer the cell passes draw into: the cells' texture, sized
@@ -188,9 +230,6 @@ impl CustomShaderPasses {
         probe: &mut P,
     ) {
         self.update_uniforms(frame, cursor_motion, now);
-        let Some(chain) = self.chain.as_ref() else {
-            return;
-        };
         let last = self.passes.len().saturating_sub(1);
         // SAFETY: guaranteed by the caller; every object was created in this context.
         unsafe {
@@ -208,6 +247,10 @@ impl CustomShaderPasses {
             gl.bind_buffer_base(glow::UNIFORM_BUFFER, BINDING_GLOBALS, Some(self.uniforms));
             gl.active_texture(glow::TEXTURE0 + CHANNEL_UNIT);
             gl.bind_sampler(CHANNEL_UNIT, Some(self.sampler));
+            let cached = self.prepare_background(gl, now);
+            let Some(chain) = self.chain.as_ref() else {
+                return;
+            };
             let mut input = chain.cells;
             for (index, pass) in self.passes.iter().enumerate() {
                 let output =
@@ -231,9 +274,23 @@ impl CustomShaderPasses {
                 } else {
                     gl.disable(glow::BLEND);
                 }
-                gl.use_program(Some(pass.program));
                 gl.bind_texture(glow::TEXTURE_2D, Some(input));
-                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                if index == last
+                    && let Some(cursor) = &self.cursor_pass
+                {
+                    cursor.draw(
+                        gl,
+                        self.state.uniforms(),
+                        pass.program,
+                        [chain.width, chain.height],
+                    );
+                } else {
+                    gl.use_program(Some(pass.program));
+                    gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                }
+                if cached && index == 0 {
+                    self.finish_background(gl);
+                }
                 input = output.unwrap_or(input);
                 probe.stage_ended(gl, DrawStage::CustomShaderDrawn { pass: index });
             }
@@ -338,6 +395,9 @@ impl CustomShaderPasses {
         unsafe {
             gl.delete_buffer(self.uniforms);
             gl.delete_sampler(self.sampler);
+            if let Some(cursor) = self.cursor_pass {
+                gl.delete_program(cursor.copy);
+            }
             gl.delete_framebuffer(self.framebuffer);
             if let Some(chain) = self.chain {
                 chain.destroy(gl);
@@ -362,6 +422,7 @@ impl ChainTextures {
             let mut chain = Self {
                 cells,
                 intermediates: Vec::with_capacity(intermediates),
+                light: None,
                 width,
                 height,
             };
@@ -385,6 +446,9 @@ impl ChainTextures {
         // SAFETY: guaranteed by the caller.
         unsafe {
             gl.delete_texture(self.cells);
+            if let Some(light) = self.light {
+                light.destroy(gl);
+            }
             for texture in self.intermediates {
                 gl.delete_texture(texture);
             }
@@ -446,5 +510,27 @@ pub(super) unsafe fn rgba_texture(
         );
         gl.bind_texture(glow::TEXTURE_2D, None);
         Ok(texture)
+    }
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+
+    #[test]
+    fn the_longest_animation_keeps_the_stack_running_in_either_order() {
+        let short = Duration::from_millis(100);
+        let long = Duration::from_millis(500);
+        for (first, second) in [(short, long), (long, short)] {
+            let animation = ShaderAnimation::Static
+                .with_animation(Some(first))
+                .with_animation(Some(second));
+            assert_eq!(animation, ShaderAnimation::Trail(long));
+            assert_eq!(animation.with_animation(None), ShaderAnimation::Continuous);
+            assert_eq!(
+                ShaderAnimation::Continuous.with_animation(Some(first)),
+                ShaderAnimation::Continuous
+            );
+        }
     }
 }

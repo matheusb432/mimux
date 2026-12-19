@@ -62,7 +62,7 @@ use crate::{
         CycleWork, FrameHandoff, GdkEglDisplay, GeometryGeneration, PanesGlass, RenderLink,
         RenderThread, RenderView, ShownTab, TakenFrame,
     },
-    shader_animation::{MonitorRefresh, refresh_interval},
+    shader_animation::{MonitorRefresh, PowerProfileWatch, refresh_interval},
     shader_workshop::ShaderWorkshop,
     stage_card_glass::StageCard,
     surface_layout::{StartColumn, SurfacePixels},
@@ -108,6 +108,7 @@ impl<Id: Copy + Eq + Hash + Send + Sync + 'static> TerminalSurface<Id> {
             thread: RefCell::new(None),
             main_wakes: RefCell::new(None),
             monitors: RefCell::new(None),
+            power_profile: RefCell::new(None),
             mapped: Cell::new(false),
             window_shown: Cell::new(true),
             listed: RefCell::default(),
@@ -450,6 +451,7 @@ struct SurfaceShared<Id> {
     main_wakes: RefCell<Option<glib::JoinHandle<()>>>,
     /// Keeps the render view's refresh at the monitor's showing the canvas.
     monitors: RefCell<Option<MonitorRefresh>>,
+    power_profile: RefCell<Option<PowerProfileWatch>>,
     mapped: Cell<bool>,
     /// Whether the window shows, which only the window can tell.
     window_shown: Cell<bool>,
@@ -560,6 +562,11 @@ impl<Id: Copy + Eq + Hash + Send + Sync + 'static> SurfaceShared<Id> {
         {
             thread.stop();
         }
+        let link = Arc::clone(&self.link);
+        self.power_profile
+            .replace(Some(PowerProfileWatch::follow(move |power| {
+                link.update(|view| view.shader_power = power);
+            })));
         if let Some(surface) = canvas.native().and_then(|native| native.surface()) {
             let link = Arc::clone(&self.link);
             self.monitors
@@ -619,6 +626,7 @@ impl<Id: Copy + Eq + Hash + Send + Sync + 'static> SurfaceShared<Id> {
             task.abort();
         }
         self.monitors.replace(None);
+        self.power_profile.replace(None);
         if let Some(watch) = self.cycle_watch.take() {
             for handler in watch.handlers {
                 watch.clock.disconnect(handler);

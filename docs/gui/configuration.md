@@ -176,7 +176,7 @@ A shader the workshop cannot draw shows its card without a picture.
 
 ## Custom shaders
 
-`custom-shader` files run unchanged, as in Ghostty 1.4.0: the window compiles each with Ghostty's prelude and every Ghostty uniform through glslang and SPIRV-Cross, then runs them in configured order after the terminal draws, each reading the previous one's output as `iChannel0`.
+By default, `custom-shader` files run as in Ghostty 1.4.0. The window compiles each with Ghostty's prelude and every Ghostty uniform through glslang and SPIRV-Cross, then runs them in configured order after the terminal draws, each reading the previous one's output as `iChannel0`.
 At launch, shader translation runs while GTK starts. Configuration loading reuses those translations if the files still have the same contents.
 It logs each file it translated.
 When a file is missing without a `?` prefix, unreadable, or rejected by the compiler, the window logs why and, as Ghostty does, runs no shader at all, so the terminal draws as without them.
@@ -187,6 +187,13 @@ The window keeps the programs of the last few shaders it ran, so returning to on
 The [workshop controller](../../crates/mimux-gui/src/shader_workshop.rs) manages the process, queues jobs, and enforces job limits.
 Shaders that read `iTime`, `iTimeDelta`, or `iFrame` animate on the display's frame clock. With `custom-shader-animation = true`, they animate while the terminal has focus. With `always`, they animate at all times.
 `custom-shader-fps`, which Ghostty does not have, sets how often: the lowest rate of at least that many frames a second that divides the display's refresh evenly, or every refresh on a display refreshing at or below it, the default 60 giving 72 at 144 Hz and 60 at 60, 120, or 240 Hz; or `off` for every frame the clock offers.
+While the desktop reports power saver, Mimux caps shader animation at about 30 frames per second, rounding down to a rate that divides the monitor refresh evenly. Slower configured rates still apply. Leaving power saver restores the configured pacing.
+Shader authors can opt in to [specialized rendering](../../crates/mimux-terminal-renderer/src/shadertoy.rs) with a first-line comment. A cursor effect in the final pass must sample its input unchanged outside the [declared region](../../crates/mimux-terminal-renderer/src/opengl/custom_shaders/cursor_pass.rs) and while the cursor is hidden.
+
+- `// mimux: cursor-local-cells 12` bounds the effect by the current and previous cursor rectangles plus a margin in multiples of the larger cursor dimension, with an eight-pixel minimum unit.
+- `// mimux: cursor-trail-ms 500` bounds a trail around the current cursor by the distance moved. It must copy its input when either cursor is missing and once the declared time has elapsed. After drawing the clearing frame Mimux stops requesting animation frames unless another effect needs them.
+- `// mimux: background` defines `MIMUX_BACKGROUND` for shaders that implement [independent lighting](../../crates/mimux-terminal-renderer/src/opengl/custom_shaders/background.rs). In power saver the first pass can cache light that depends on time and resolution. With negative `iChannelResolution[1].x` it writes the lighting into a full-size RGB10_A2 texture. With a positive value it reads that texture on sampler binding 2 and combines it with the current terminal. With zero or without the define it draws both together.
+
 When the [Agents sidebar](agents.md#agents-panel), a [panel](panels.md#panels), the [session palette](palette.md#session-palette), or the [task picker](task-picker.md#task-picker) appears over the terminal, the renderer [blurs the shader image](../../crates/mimux-terminal-renderer/src/opengl/glass.rs) beneath it. Ghostty has no equivalent for these overlays or for glass cards. Shaders still receive the whole surface as `iResolution`, while the text grid sits beside the sidebar. During a fade or slide, the renderer [reuses the last shader frame](../../crates/mimux-terminal-renderer/src/opengl/held_output.rs) between shader updates, preserving the `custom-shader-fps` rate.
 Anything that changes the terminal still draws at once, and time-reading uniforms keep real time; `iFrameRate` stays Ghostty's constant 60.
 `iTime` counts seconds from the first frame the window drew with its current shaders, and `iTimeCursorChange` and `iTimeFocus` read the same clock.
