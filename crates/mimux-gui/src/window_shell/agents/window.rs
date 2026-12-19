@@ -251,7 +251,11 @@ impl WindowShell {
             .find(|tab| tab.session() == &session)
             .map(tabs::SessionTab::id);
         match tab {
-            Some(id) if self.stop(id).is_none() => self.select(id),
+            Some(id) if self.stop(id).is_none() => {
+                let needs_owner = self.capabilities.agents_panel
+                    && self.agents.waiting_sessions().contains(&session);
+                self.visit_agent_tab(id, needs_owner);
+            }
             // The quake keeps its own sessions and opens them itself.
             Some(_) | None if self.capabilities.keeps_own_sessions() => self.open_session(session),
             Some(_) | None => {

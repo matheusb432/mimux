@@ -66,6 +66,13 @@ impl TopBarFrame {
                 })),
             },
         );
+        header
+            .tour
+            .connect(weak_handler(session, |session, command| {
+                session.shell.borrow_mut().agent_tour_command(command);
+                session.refresh();
+                session.return_keyboard();
+            }));
         let tab_row = TabRow::new(layer, PanelSide::Below, tab_menu_hooks(session));
         tab_row.enable_drag(Rc::new(weak_handler(session, SessionWindow::move_tabs)));
         let content = top_bar::new(
@@ -117,6 +124,12 @@ impl TopBarFrame {
     /// the tab row.
     pub(super) fn show(&self, view: &WindowView, frame: &TopBarView) {
         self.header.show(view);
+        self.header.tour.show(
+            frame
+                .agent_tour
+                .as_ref()
+                .filter(|_| view.connection_notice.is_none()),
+        );
         self.tab_row.show(&view.tabs, &view.host_monograms);
         self.tab_row
             .show_shelves(&view.host_shelves, &view.host_monograms);

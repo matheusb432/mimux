@@ -30,6 +30,7 @@ use crate::test_fixtures::{
     HeadlessWindow, agent_status, local, project_id, session_name, session_tab,
 };
 
+mod agent_tour;
 mod catalog_editor;
 mod host_shelf;
 mod local_shell;

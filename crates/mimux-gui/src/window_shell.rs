@@ -260,6 +260,7 @@ impl WindowShell {
             ShellCommand::ProfileSummaries(summaries) => self.profile_summaries = summaries,
             ShellCommand::Agents(snapshot) => {
                 self.agents.observe(snapshot);
+                self.settle_agent_tour();
                 self.settle_agents_inbox();
             }
             ShellCommand::AgentThreads(history) => {
@@ -351,12 +352,6 @@ impl WindowShell {
     fn close_requested(&mut self, id: u64) {
         if let Some(id) = self.tabs.find(id) {
             self.close(id);
-        }
-    }
-
-    fn focus_requested(&mut self, id: u64) {
-        if let Some(id) = self.tabs.find(id) {
-            self.select(id);
         }
     }
 
@@ -757,6 +752,7 @@ impl WindowShell {
             return;
         }
         self.settle_away_selection();
+        self.settle_agent_tour();
         let palette_shown = matches!(self.tabs.selection(), Selection::Picker(_));
         if palette_shown != std::mem::replace(&mut self.palette_shown, palette_shown) {
             if palette_shown {

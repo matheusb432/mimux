@@ -122,7 +122,10 @@ pub enum AgentReplyEffect {
 #[derive(Clone, Debug)]
 pub(super) enum Pending {
     Answer(AgentKey),
-    Open(HostSession),
+    Open {
+        session: HostSession,
+        needs_owner: bool,
+    },
     Reveal(AppItemKey),
     /// The review shown while the server saves it.
     Review {
@@ -207,7 +210,10 @@ impl AgentsPanel {
 
     pub fn open(&mut self, session: HostSession) -> AgentRequest {
         self.request(
-            Pending::Open(session.clone()),
+            Pending::Open {
+                needs_owner: self.waiting_sessions().contains(&session),
+                session: session.clone(),
+            },
             AgentRequestKind::Open(session),
         )
     }
@@ -249,11 +255,11 @@ impl AgentsPanel {
             (Pending::Answer(key), AgentOutcome::Failed(message)) => {
                 self.show_notice(NoticeTarget::Agent(key), message, now);
             }
-            (Pending::Open(_), AgentOutcome::Failed(message)) => {
+            (Pending::Open { .. }, AgentOutcome::Failed(message)) => {
                 self.show_notice(NoticeTarget::Panel, message, now);
                 return AgentReplyEffect::OpenFailed;
             }
-            (Pending::Open(session), AgentOutcome::OutsideEveryProject) => {
+            (Pending::Open { session, .. }, AgentOutcome::OutsideEveryProject) => {
                 return AgentReplyEffect::OpenInQuake(session);
             }
             (Pending::Peek, outcome) => self.land_peek(reply.id, outcome),
@@ -293,7 +299,7 @@ impl AgentsPanel {
             }
             (Pending::Resume(key), outcome) => self.resume_failed(key, outcome, now),
             (
-                Pending::Answer(_) | Pending::Open(_) | Pending::UpdateBoxSync(_),
+                Pending::Answer(_) | Pending::Open { .. } | Pending::UpdateBoxSync(_),
                 AgentOutcome::Done
                 | AgentOutcome::Resumed(_)
                 | AgentOutcome::RevealFailed(_)

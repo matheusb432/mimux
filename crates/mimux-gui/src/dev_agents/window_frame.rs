@@ -122,6 +122,7 @@ fn window_view(
         session_list: None,
         inbox: None,
         frame: FrameView::TopBar(TopBarView {
+            agent_tour: None,
             tab_move_failure: None,
         }),
     }

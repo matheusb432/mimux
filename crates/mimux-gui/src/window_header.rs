@@ -2,13 +2,16 @@
 //! below it: the sidebar's toggle at its start, counting the agents that need the owner, then
 //! the profile selector and new-tab button, and the session palette's and Branches panel's toggles
 //! before the window controls. Its buttons and the window controls are flat icons on the glass, the
-//! profile selector a flat label. Its middle stays empty, since the shown session's tab names it,
-//! unless the connection is in trouble, where an amber dot marks a lost server.
+//! profile selector a flat label. Connection notices take precedence over the controls for
+//! visiting waiting agents in the middle.
 
 use std::rc::Rc;
 
 use gtk4::{glib, prelude::*};
-use mimux_gui::window_shell::profile_selector::ProfileSelectorRow;
+use mimux_gui::window_shell::{
+    agents::tour::{AgentTourCommand, AgentTourView},
+    profile_selector::ProfileSelectorRow,
+};
 
 use crate::{
     appearance_icon::AppearanceIconImage, overlay_layer::OverlayLayer,
@@ -24,6 +27,7 @@ const HEADER_BUTTON_CSS_CLASS: &str = "header-button";
 pub(crate) struct WindowHeader {
     bar: libadwaita::HeaderBar,
     notice: ConnectionNotice,
+    pub(crate) tour: AgentTourControls,
     profile_button: gtk4::Button,
     /// Hidden until the window knows its profile.
     profile_icon: AppearanceIconImage,
@@ -128,6 +132,13 @@ impl WindowHeader {
         let branches_toggled =
             branches_button.connect_toggled(move |button| branches_toggled(button.is_active()));
         let notice = ConnectionNotice::new();
+        let tour = AgentTourControls::new();
+        let center = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        center.set_valign(gtk4::Align::Center);
+        center.append(notice.widget());
+        center.append(&tour.back);
+        center.append(&tour.position);
+        center.append(&tour.next);
         let bar = libadwaita::HeaderBar::new();
         bar.add_css_class("window-header");
         bar.pack_start(&agents_button);
@@ -135,10 +146,11 @@ impl WindowHeader {
         bar.pack_start(&new_tab);
         bar.pack_end(&branches_button);
         bar.pack_end(&palette);
-        bar.set_title_widget(Some(notice.widget()));
+        bar.set_title_widget(Some(&center));
         Self {
             bar,
             notice,
+            tour,
             profile_button,
             profile_icon,
             profile_name,
@@ -214,8 +226,79 @@ impl WindowHeader {
     }
 }
 
-/// The header's middle: empty while the connection is fine, else what is wrong, after an amber
-/// dot while the server is lost.
+pub(crate) struct AgentTourControls {
+    back: gtk4::Button,
+    back_label: gtk4::Label,
+    position: gtk4::Label,
+    next: gtk4::Button,
+}
+
+impl AgentTourControls {
+    fn new() -> Self {
+        let back_label = gtk4::Label::builder()
+            .single_line_mode(true)
+            .max_width_chars(28)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        let back = gtk4::Button::builder()
+            .child(&back_label)
+            .focus_on_click(false)
+            .visible(false)
+            .css_classes([HEADER_BUTTON_CSS_CLASS])
+            .build();
+        let position = gtk4::Label::builder()
+            .css_classes(["dim-label"])
+            .visible(false)
+            .build();
+        let next = gtk4::Button::builder()
+            .label("Next →")
+            .focus_on_click(false)
+            .visible(false)
+            .css_classes([HEADER_BUTTON_CSS_CLASS])
+            .build();
+        Self {
+            back,
+            back_label,
+            position,
+            next,
+        }
+    }
+
+    pub(crate) fn connect(&self, handle: impl Fn(AgentTourCommand) + 'static) {
+        let handle = Rc::new(handle);
+        for (button, command) in [
+            (&self.back, AgentTourCommand::Back),
+            (&self.next, AgentTourCommand::Next),
+        ] {
+            let handle = Rc::clone(&handle);
+            button.connect_clicked(move |_| handle(command));
+        }
+    }
+
+    pub(crate) fn show(&self, tour: Option<&AgentTourView>) {
+        self.back.set_visible(tour.is_some());
+        let next = tour.and_then(|tour| tour.next.as_ref());
+        self.next.set_visible(next.is_some());
+        let position = tour.filter(|tour| tour.next.is_some()).and_then(|tour| {
+            tour.position
+                .map(|position| format!("{position}/{}", tour.count))
+        });
+        self.position.set_visible(position.is_some());
+        if let Some(position) = position {
+            self.position.set_label(&position);
+        }
+        if let Some(tour) = tour {
+            let label = format!("← Back to {}", tour.origin);
+            self.back_label.set_label(&label);
+            self.back.set_tooltip_text(Some(&label));
+        }
+        if let Some(next) = next {
+            self.next.set_tooltip_text(Some(&format!("Next: {next}")));
+        }
+    }
+}
+
+/// What is wrong with the connection, after an amber dot while the server is lost.
 struct ConnectionNotice {
     widget: gtk4::Box,
     alert: gtk4::Box,

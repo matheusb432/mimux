@@ -42,6 +42,7 @@ mod peek;
 mod requests;
 mod resume;
 mod rows;
+pub mod tour;
 pub mod usage;
 mod view;
 mod window;
@@ -95,6 +96,7 @@ pub struct AgentsPanel {
     resumed: Vec<(AgentThreadKey, SessionName, AgentTime)>,
     /// The last lines of the one agent's pane the inbox looks at.
     peek: Option<peek::Peek>,
+    tour: Option<tour::AgentTour>,
     /// Where the jump to a waiting agent lands next.
     jumps: jumps::AgentJumps,
     /// The quake's needs-you sheet.

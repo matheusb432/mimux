@@ -2,7 +2,7 @@
 
 The header spans the window above the tab row. From left to right it holds Agents, the profile selector, New tab, the command palette button, and [Branches](branches.md), followed by the window controls. The command palette button toggles the [session palette](palette.md#session-palette) with every session, as `toggle_command_palette` does.
 The tab row holds no button, so its tabs take its whole width.
-The center of the header is reserved for server and connection errors.
+The center of the header offers [Back and Next](#return-to-work) while you visit pending sessions. Server and connection errors take priority there.
 The Agents button opens the Agents sidebar along the window's left edge below the header and tab row, listing every Claude Code and Codex agent thread the server reports on this machine and on each configured host until you close it; [agent status](../agents/terminal/agents.md#agent-status) describes reporting and thread history.
 The button counts the agents and [local apps'](../apps.md) items that need you, its tooltip adds how many threads wait for your review, and the `toggle_tab_overview` [keybinding](input.md#keybindings) also opens and closes the sidebar.
 The window remembers whether the sidebar is open and how wide; the quake window has none.
@@ -60,6 +60,13 @@ A host whose agents cannot be observed is listed with the reason.
 When a row changes sections, the surrounding rows move immediately and the moved row fades in at its new position. GNOME's reduce-animations setting disables the fade.
 A sidebar that fails while drawing starts over by itself, keeping what it lists; after repeated failures it stops and says to restart `mimux-gui`, with the details in the window's log.
 The [panel model](../../crates/mimux-gui/src/window_shell/agents.rs) sorts and labels rows and handles answers, reviews, resumes, and pins. It uses [shared thread grouping](../../crates/mimux-models/src/agents/thread_zones.rs) to combine live agents with thread history and includes [items from local apps](../../crates/mimux-gui/src/window_shell/agents/app_items.rs). The [panel view](../../crates/mimux-gui/src/agents_panel.rs) draws the rows and the [Resume dialog](../../crates/mimux-gui/src/agents_resume_modal.rs) asks for confirmation. The [agent icon renderer](../../crates/mimux-gui/src/harness_icon.rs) draws the symbols defined by the [shared icon model](../../crates/mimux-models/src/agents/harness_mark.rs).
+
+## Return to work
+
+When an Agents row or [`mimux-gui open`](launch.md) takes you from one session tab to another that needs you, **← Back to ‹tab›** returns to the original tab. Back remembers where you started as you visit more pending sessions, even if you reorder the tabs. Switching tabs yourself or closing the original tab ends the visit.
+
+**Next →** opens the next distinct session in inbox order, wrapping to the first. Agents sharing a tab, including scratch companions, count once. Sessions with the same name on different hosts count separately. The position and total refer to these tabs.
+When the current session no longer needs you, Next starts at the first pending session. When there is nowhere else to go, Next disappears. Back stays available until you choose to leave. Resolving a wait leaves the current tab and keyboard focus in place.
 
 ## Claude and Codex usage
 

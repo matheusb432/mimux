@@ -99,6 +99,7 @@ Run this [GPU-heavy check](verification.md#gpu-heavy-checks) after changes to te
 `just gui panels` draws [the session window over the glass scenes' terminal](../../crates/mimux-gui/src/dev_agents/glass/panels.rs). The terminal shows text below a tmux-style status line on its first row. The top bar blurs the terminal beneath it.
 
 - With no panel open, screenshots with and without a shader show whether the top bar obscures the status line.
+- The answers scene shows the header controls for [visiting waiting agents](../gui/agents.md#return-to-work).
 - The recipe captures each [overlay panel](../gui/panels.md#panels), including the Appearance panel's choice list. Screenshots of a panel entirely over the terminal show whether text can be read through its blur.
 - The Appearance panel's [shader strip](../gui/configuration.md#appearance-panel) uses an invented catalog and shaders. The shader workshop renders their pictures.
 - The active tab shows its scratch companion to capture the terminal's [scratch frame](../gui/tabs.md).

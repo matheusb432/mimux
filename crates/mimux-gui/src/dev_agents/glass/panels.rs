@@ -21,7 +21,7 @@ use mimux_gui::{
     desktop::appearance::{AppearanceEditor, AppearancePreview, AppearanceState},
     tab_terminal::TabTerminal,
     window_shell::{
-        agents::AgentsPanelView,
+        agents::{AgentsPanelView, tour::AgentTourView},
         host_monogram::HostMonograms,
         profile_selector::ProfileSelectorRow,
         side_panel::{SidePanel, SidePanelSide},
@@ -206,7 +206,7 @@ pub(super) fn compose(
         .card()
         .map(|kind| SceneCard::new(kind, (&stage, &layer), &surface))
         .transpose()?;
-    let header = header(&layer, &scene.view)?;
+    let header = header(&layer, &scene.view, panel)?;
     let mut row = scene_row(panel)?;
     let shows_scratch = panel == ScenePanel::Scratch;
     if shows_scratch {
@@ -329,7 +329,11 @@ fn band_follower(
 
 /// The header, its profile selector listing invented profiles with Work in use, and its Agents
 /// button counting `view`'s agents, as the window's does while the column shows them.
-fn header(layer: &OverlayLayer, view: &AgentsPanelView) -> anyhow::Result<Rc<WindowHeader>> {
+fn header(
+    layer: &OverlayLayer,
+    view: &AgentsPanelView,
+    panel: ScenePanel,
+) -> anyhow::Result<Rc<WindowHeader>> {
     let header = Rc::new(WindowHeader::new(
         layer,
         "app.select-profile".to_owned(),
@@ -339,6 +343,14 @@ fn header(layer: &OverlayLayer, view: &AgentsPanelView) -> anyhow::Result<Rc<Win
     ));
     header.show_profiles(&invented_profiles()?);
     header.show_agents(view.needing_owner.len(), view.to_review.len(), true);
+    if panel == ScenePanel::Answers {
+        header.tour.show(Some(&AgentTourView {
+            origin: "atlas".to_owned(),
+            position: Some(2),
+            count: 3,
+            next: Some(mimux_models::HostSession::from_key("quill").context("invented session")?),
+        }));
+    }
     Ok(header)
 }
 

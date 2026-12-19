@@ -12,6 +12,7 @@ use mimux_gui::{
         agents::{
             AgentResumePromptView, AgentsPanelView, BranchesView, current_agent_time,
             inbox::{InboxStripView, InboxView},
+            tour::AgentTourView,
         },
         catalog_editor::CatalogEditorView,
         host_monogram::HostMonograms,
@@ -156,6 +157,7 @@ pub(crate) enum FrameView {
 
 /// What the session window's header and tab row draw beside the tabs.
 pub(crate) struct TopBarView {
+    pub(crate) agent_tour: Option<AgentTourView>,
     pub(crate) tab_move_failure: Option<TabMoveFailure>,
 }
 
@@ -285,6 +287,7 @@ impl FrameView {
     fn new(shell: &WindowShell, layout: WindowLayout) -> Self {
         match layout {
             WindowLayout::TopBar => Self::TopBar(TopBarView {
+                agent_tour: shell.agent_tour(),
                 tab_move_failure: shell.tab_move_failure().cloned(),
             }),
             WindowLayout::BottomTabs => Self::BottomTabs(BottomTabsView {
