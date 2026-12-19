@@ -305,8 +305,9 @@ mod tests {
         assert_eq!((png.width(), png.height()), (32, 32));
         assert!(
             png.data()
-                .chunks_exact(4)
-                .any(|pixel| pixel == [0x4f, 0xc1, 0xb0, 255])
+                .as_chunks::<4>()
+                .0
+                .contains(&[0x4f, 0xc1, 0xb0, 255])
         );
         assert_eq!(review.lookup_value("project-icon", None).unwrap(), icon);
     }

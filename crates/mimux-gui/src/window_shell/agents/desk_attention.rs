@@ -73,6 +73,51 @@ pub struct DeskAttentionEntry {
     pub answer_typed: bool,
 }
 
+impl DeskAttentionEntry {
+    fn from_row(agent: super::AgentRowView, since: AgentTime, project: ProjectAppearance) -> Self {
+        let (kind, detail, answers, answer_typed) = if let Some(ask) = agent.ask {
+            let kind = if agent.state == AgentState::Errored {
+                DeskAttentionKind::Failed
+            } else if ask.detail_is_command {
+                DeskAttentionKind::Permission
+            } else {
+                DeskAttentionKind::Question
+            };
+            (kind, ask.detail, ask.answers, ask.answer_typed)
+        } else {
+            let mut lines = Vec::new();
+            for question in agent.questions {
+                lines.push(question.text);
+                lines.extend(
+                    question
+                        .options
+                        .into_iter()
+                        .map(|option| format!("• {option}")),
+                );
+            }
+            (
+                DeskAttentionKind::Review,
+                lines.join("\n"),
+                Vec::new(),
+                false,
+            )
+        };
+        Self {
+            id: DeskAttentionId::from_key(&agent.key),
+            revision: agent.revision,
+            project,
+            session: agent.session,
+            harness: agent.harness,
+            title: agent.title,
+            kind,
+            detail,
+            since,
+            answers,
+            answer_typed,
+        }
+    }
+}
+
 /// The inbox mark and entries exclude quiet reviews. The default is unavailable.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DeskAttention {
@@ -110,43 +155,15 @@ impl WindowShell {
                 ..DeskAttention::default()
             };
         }
-        let mut entries = Vec::new();
-        let mut reviews = Vec::new();
-        for (agent, since) in self.agents.attention_rows() {
-            let entry = |kind, detail, answers, answer_typed| DeskAttentionEntry {
-                id: DeskAttentionId::from_key(&agent.key),
-                revision: agent.revision,
-                project: self.session_appearance(&agent.session),
-                session: agent.session,
-                harness: agent.harness,
-                title: agent.title,
-                kind,
-                detail,
-                since,
-                answers,
-                answer_typed,
-            };
-            if let Some(ask) = agent.ask {
-                let kind = if agent.state == AgentState::Errored {
-                    DeskAttentionKind::Failed
-                } else if ask.detail_is_command {
-                    DeskAttentionKind::Permission
-                } else {
-                    DeskAttentionKind::Question
-                };
-                entries.push(entry(kind, ask.detail, ask.answers, ask.answer_typed));
-            } else {
-                let mut lines = Vec::new();
-                for question in agent.questions {
-                    lines.push(question.text);
-                    for option in question.options {
-                        lines.push(format!("• {option}"));
-                    }
-                }
-                let detail = lines.join("\n");
-                reviews.push(entry(DeskAttentionKind::Review, detail, Vec::new(), false));
-            }
-        }
+        let (entries, reviews): (Vec<_>, Vec<_>) = self
+            .agents
+            .attention_rows()
+            .into_iter()
+            .map(|(agent, since)| {
+                let project = self.session_appearance(&agent.session);
+                DeskAttentionEntry::from_row(agent, since, project)
+            })
+            .partition(|entry| entry.kind != DeskAttentionKind::Review);
         let mark = if entries.is_empty() {
             None
         } else if entries

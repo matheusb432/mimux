@@ -301,7 +301,7 @@ fn completed_questions_open_without_waiting_and_leave_on_close_or_a_new_turn() {
         },
     ]);
     let attention = window.shell.desk_attention();
-    assert!(attention.entries.is_empty());
+    assert_eq!(attention.entries, []);
     assert_eq!(attention.mark, None);
     assert!(window.shell.agents_inbox_strip().is_none());
     assert_eq!(attention.reviews.len(), 1);
@@ -312,7 +312,7 @@ fn completed_questions_open_without_waiting_and_leave_on_close_or_a_new_turn() {
         review.detail,
         "Which store?\n• SQLite\n• Files\nHow long should we keep it?"
     );
-    assert!(review.answers.is_empty());
+    assert_eq!(review.answers, []);
     assert!(!review.answer_typed);
     assert_eq!(
         window
@@ -320,7 +320,7 @@ fn completed_questions_open_without_waiting_and_leave_on_close_or_a_new_turn() {
             .answer_desk_attention(&review.id, review.revision, AgentAnswer::Option(0)),
         Err(DeskAttentionRefusal::NotOffered)
     );
-    assert!(answers(&mut window).is_empty());
+    assert_eq!(answers(&mut window), []);
     assert_eq!(window.shell.show_desk_attention(&review.id), Ok(()));
     let shown = window.shell.tabs.shown_in_row().unwrap();
     let tab = window.shell.tabs.session(shown).unwrap();
@@ -331,7 +331,7 @@ fn completed_questions_open_without_waiting_and_leave_on_close_or_a_new_turn() {
         thread: quill.thread.clone(),
     };
     window.shell.close_agent_thread(&key, review.revision);
-    assert!(window.shell.desk_attention().reviews.is_empty());
+    assert_eq!(window.shell.desk_attention().reviews, []);
     assert_eq!(
         window.shell.show_desk_attention(&review.id),
         Err(DeskAttentionRefusal::Absent)
@@ -345,7 +345,7 @@ fn completed_questions_open_without_waiting_and_leave_on_close_or_a_new_turn() {
         .unwrap(),
         remote_hosts: Vec::new(),
     }));
-    assert!(window.shell.desk_attention().reviews.is_empty());
+    assert_eq!(window.shell.desk_attention().reviews, []);
 }
 
 #[test]
