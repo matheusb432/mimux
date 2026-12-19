@@ -943,6 +943,10 @@ function moveOnto(actor) {
 
 /** Clicks the middle of `actor` with `button`. */
 async function click(actor, button) {
+  await waitFor(
+    "click target layout",
+    () => actor.mapped && actor.has_allocation(),
+  );
   const mouse = moveOnto(actor);
   await sleep(100);
   mouse.notify_button(now(), button, Clutter.ButtonState.PRESSED);
