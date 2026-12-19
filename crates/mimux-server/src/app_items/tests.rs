@@ -80,11 +80,7 @@ async fn feed_where(
     Arc::clone(&feeds[0])
 }
 
-#[tokio::test]
-async fn feeds_open_while_the_monitor_runs_without_a_watcher_and_close_when_it_stops() {
-    let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("app.sock");
-    let (mut stub, _server) = serve_stub(&socket);
+fn monitor_for_socket(socket: &Path) -> AppItemsMonitor {
     let apps = LocalApps::try_new(vec![LocalApp {
         id: AppId::try_new("stub".to_owned()).unwrap(),
         name: AppName::try_new("Stub".to_owned()).unwrap(),
@@ -92,7 +88,29 @@ async fn feeds_open_while_the_monitor_runs_without_a_watcher_and_close_when_it_s
         start: None,
     }])
     .unwrap();
-    let monitor = AppItemsMonitor::new(Arc::new(apps), TIMING);
+    AppItemsMonitor::new(Arc::new(apps), TIMING)
+}
+
+#[test]
+fn push_dispatch_receives_a_snapshot_published_before_subscription() {
+    let monitor = monitor_for_socket(Path::new("/example/app.sock"));
+    let app = &monitor.0.apps.iter().next().unwrap().id;
+    for event in ItemsFeedReader::default().push(SNAPSHOT.as_bytes()) {
+        monitor.apply_event(0, app, event, &mut false);
+    }
+
+    let mut snapshots = monitor.subscribe_push_snapshots();
+    assert!(snapshots.has_changed().unwrap());
+    let current = snapshots.borrow_and_update();
+    assert_eq!(current[0].as_ref().unwrap().as_slice()[0].id.as_ref(), "a");
+}
+
+#[tokio::test]
+async fn feeds_open_while_the_monitor_runs_without_a_watcher_and_close_when_it_stops() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("app.sock");
+    let (mut stub, _server) = serve_stub(&socket);
+    let monitor = monitor_for_socket(&socket);
     let (_projects, projects) = watch::channel(AppProjectPaths::default());
     let cancellation = CancellationToken::new();
     let running = tokio::spawn(monitor.clone().run(projects, cancellation.clone()));

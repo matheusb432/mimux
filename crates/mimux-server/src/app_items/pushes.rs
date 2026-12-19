@@ -42,7 +42,7 @@ impl AppItemsMonitor {
     {
         let mut gate = AppItemPushGate::new(now());
         let mut targets = load_targets(&push).await;
-        let mut snapshots = self.0.snapshots.subscribe();
+        let mut snapshots = self.subscribe_push_snapshots();
         let mut views = self.0.views.subscribe();
         let mut reveals = self.0.reveals.subscribe();
         let mut observed: AppSnapshots = vec![None; self.0.apps.len()];

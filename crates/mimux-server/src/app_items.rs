@@ -104,6 +104,13 @@ impl AppItemsMonitor {
         self.0.feeds.subscribe()
     }
 
+    fn subscribe_push_snapshots(&self) -> watch::Receiver<AppSnapshots> {
+        let mut snapshots = self.0.snapshots.subscribe();
+        // A feed can publish while the dispatcher loads notification targets.
+        snapshots.mark_changed();
+        snapshots
+    }
+
     /// Notes that a client shows `app`'s tab until the returned view drops, which holds back
     /// the pushes of its items.
     pub(crate) fn view(&self, app: Option<AppId>) -> AppView {
