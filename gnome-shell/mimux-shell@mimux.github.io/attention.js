@@ -5,13 +5,16 @@
 import Clutter from "gi://Clutter";
 import Gio from "gi://Gio";
 import GObject from "gi://GObject";
-import Pango from "gi://Pango";
+import GLib from "gi://GLib";
 import St from "gi://St";
 
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
-import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
+import { renderAttentionMenu } from "./attention-menu.js";
+import { AttentionQueue } from "./policy/attention-queue.js";
+import { delivery, quietWhileAnswering } from "./policy/attention-delivery.js";
+import { delay } from "./monitors.js";
 
 import { AttentionPreview } from "./attention-preview.js";
 import {
@@ -22,7 +25,7 @@ import {
   indicatorClick,
   indicatorEntry,
   indicatorView,
-  menuRows,
+  placeLabel,
   notificationContent,
   planNotifications,
   refusalContent,
@@ -42,15 +45,6 @@ function refusalReason(error) {
     Gio.DBusError.strip_remote_error(error);
   }
   return error?.message ?? "";
-}
-
-/** The pointer button that made `event`, or null for a key or no event. */
-function pointerButton(event) {
-  const type = event?.type();
-  return type === Clutter.EventType.BUTTON_PRESS ||
-    type === Clutter.EventType.BUTTON_RELEASE
-    ? event.get_button()
-    : null;
 }
 
 /** The secondary button's bit, which GNOME 51 names `SECONDARY` and earlier GNOME `THREE`. */
@@ -104,6 +98,14 @@ export class AttentionPresenter {
   #showInQuake;
   #answer;
   #attention = EMPTY_ATTENTION;
+  #queue = new AttentionQueue();
+  #view = this.#queue.view(EMPTY_ATTENTION, 0);
+  #wakeTimer = 0;
+  #openInbox;
+  #quakeFocused = false;
+  #summary = null;
+  #summaryNotification = null;
+  #reviews;
   #button = null;
   #preview;
   #focusedTab = null;
@@ -116,10 +118,18 @@ export class AttentionPresenter {
   #settingsSignal = 0;
   #destroyed = false;
 
-  constructor({ settings, uuid, openInSessionWindow, showInQuake, answer }) {
+  constructor({
+    settings,
+    uuid,
+    openInSessionWindow,
+    showInQuake,
+    openInbox,
+    answer,
+  }) {
     this.#settings = settings;
     this.#openInSessionWindow = openInSessionWindow;
     this.#showInQuake = showInQuake;
+    this.#openInbox = openInbox;
     this.#answer = answer;
     this.#addButton(uuid);
     this.#settingsSignal = settings.connect(
@@ -131,6 +141,7 @@ export class AttentionPresenter {
 
   destroy() {
     this.#destroyed = true;
+    this.#cancelWake();
     this.#settings.disconnect(this.#settingsSignal);
     for (const id of this.#notifications.keys()) {
       this.#withdraw(id);
@@ -151,9 +162,25 @@ export class AttentionPresenter {
     this.#render();
   }
 
-  setFocusedTab(tab) {
+  setFocusedTab(tab, quakeFocused = false) {
     this.#focusedTab = tab;
-    this.#preview.setEntry(indicatorEntry(this.#attention, tab));
+    this.#quakeFocused = quakeFocused;
+    this.#preview.setEntry(indicatorEntry(this.#view, tab));
+    this.#renderNotifications();
+  }
+
+  openPending() {
+    const entry = indicatorEntry(this.#view, this.#focusedTab);
+    if (entry) {
+      this.#button.menu.close();
+      this.#openInSessionWindow(entry);
+    }
+  }
+
+  resetPort() {
+    this.#queue = new AttentionQueue();
+    this.#seen.clear();
+    this.setAttention(EMPTY_ATTENTION);
   }
 
   /** Shows `entry`'s session in `target`, an `EntryTarget`. */
@@ -165,7 +192,23 @@ export class AttentionPresenter {
     }
   }
 
+  #cancelWake() {
+    if (this.#wakeTimer) {
+      GLib.Source.remove(this.#wakeTimer);
+      this.#wakeTimer = 0;
+    }
+  }
+
   #render() {
+    this.#cancelWake();
+    const now = Date.now();
+    this.#view = this.#queue.view(this.#attention, now);
+    if (this.#view.nextWakeMs !== null) {
+      this.#wakeTimer = delay(this.#view.nextWakeMs - now, () => {
+        this.#wakeTimer = 0;
+        this.#render();
+      });
+    }
     this.#renderButton();
     this.#renderNotifications();
   }
@@ -187,8 +230,18 @@ export class AttentionPresenter {
     });
     box.add_child(this.#dot);
     box.add_child(this.#count);
+    this.#reviews = new St.Label({
+      y_align: Clutter.ActorAlign.CENTER,
+      style_class: "mimux-attention-quiet",
+    });
+    box.add_child(this.#reviews);
     button.add_child(box);
     this.#preview = new AttentionPreview(button);
+    button.menu.connect("open-state-changed", (_menu, open) => {
+      if (this.#destroyed) return;
+      if (open) this.#renderMenu();
+      this.#renderNotifications();
+    });
     // GNOME 51's PanelMenu gesture runs before captured events. Older shells
     // toggle the menu in the button's event handler.
     button._clickGesture?.set_enabled(false);
@@ -201,7 +254,7 @@ export class AttentionPresenter {
         return Clutter.EVENT_PROPAGATE;
       }
       const action = indicatorClick(
-        this.#attention,
+        this.#view,
         event.get_button(),
         this.#focusedTab,
       );
@@ -219,70 +272,80 @@ export class AttentionPresenter {
 
   #renderButton() {
     const view = indicatorView({
-      attention: this.#attention,
+      ...this.#view,
       alwaysVisible: this.#settings.get_boolean("indicator-always-visible"),
     });
     const button = this.#button;
     button.visible = view.visible;
-    this.#preview.setEntry(indicatorEntry(this.#attention, this.#focusedTab));
+    this.#preview.setEntry(indicatorEntry(this.#view, this.#focusedTab));
+    const asleep = this.#view.snoozed.length;
+    const quietOnly = !view.count && (view.reviews || asleep);
+    this.#dot.visible = !quietOnly;
+    this.#count.visible = !quietOnly;
     this.#count.text = `${view.count}`;
+    this.#reviews.text = view.reviews
+      ? `? ${view.reviews}`
+      : quietOnly
+        ? `◷ ${asleep}`
+        : "";
+    this.#reviews.visible = this.#reviews.text !== "";
     for (const name of ["mimux-attention-waiting", "mimux-attention-failed"]) {
       button.remove_style_class_name(name);
     }
     if (view.mark !== AttentionMark.NONE) {
       button.add_style_class_name(markClass(view.mark));
     }
-    button.accessible_name = countLabel(view.count);
-    const menu = button.menu;
-    menu.removeAll();
-    const rows = menuRows(this.#attention);
-    const entries = new Map(
-      this.#attention.entries.map((entry) => [entry.id, entry]),
-    );
-    menu.addMenuItem(
-      new PopupMenu.PopupMenuItem(
-        rows.length === 0 ? "Nothing needs you" : countLabel(rows.length),
-        { reactive: false },
-      ),
-    );
-    for (const row of rows) {
-      const item = new PopupMenu.PopupBaseMenuItem({
-        style_class: "mimux-attention-row",
-      });
-      const lines = new St.BoxLayout({ x_expand: true });
-      // GNOME 48 replaces `vertical` with `orientation`, which GNOME 51 keeps alone.
-      if ("orientation" in lines) {
-        lines.orientation = Clutter.Orientation.VERTICAL;
-      } else {
-        lines.vertical = true;
-      }
-      lines.add_child(
-        new St.Label({
-          text: row.place,
-          style_class: row.failed
-            ? "mimux-attention-row-place mimux-attention-failed"
-            : "mimux-attention-row-place mimux-attention-waiting",
-        }),
-      );
-      const ask = new St.Label({
-        text: row.ask,
-        style_class: "mimux-attention-row-ask",
-      });
-      ask.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-      lines.add_child(ask);
-      item.add_child(lines);
-      item.connect("activate", (_item, event) =>
-        this.#show(entries.get(row.id), entryTarget(pointerButton(event))),
-      );
-      menu.addMenuItem(item);
-    }
+    button.accessible_name = [
+      countLabel(view.count),
+      view.reviews && `${view.reviews} for review`,
+      asleep && `${asleep} snoozed`,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    this.#renderMenu();
+  }
+
+  #renderMenu() {
+    renderAttentionMenu(this.#button.menu, {
+      entries: this.#view.entries,
+      snoozed: this.#view.snoozed,
+      show: (entry, button) => this.#show(entry, entryTarget(button)),
+      answer: (entry, key) =>
+        this.#answer(entry, key, (error) => this.#answerRefused(entry, error)),
+      skip: (entry) => {
+        this.#queue.skip(entry);
+        this.#render();
+      },
+      snooze: (entry, minutes) => {
+        this.#queue.snooze(entry, minutes, Date.now());
+        this.#seen.delete(waitKey(entry));
+        this.#render();
+      },
+      wake: (entry) => {
+        this.#queue.wake(entry);
+        this.#render();
+      },
+      openInbox: this.#openInbox,
+    });
   }
 
   // Notifications.
 
   #renderNotifications() {
+    if (!this.#attention.available || this.#destroyed) return;
+    const entries = this.#view.entries.filter(
+      (entry) => entry.kind !== "review",
+    );
+    const quiet = quietWhileAnswering({
+      entries,
+      seen: this.#seen,
+      menuOpen: this.#button.menu.isOpen,
+      inboxOpen: this.#attention.inboxOpen,
+      quakeFocused: this.#quakeFocused,
+      focusedTab: this.#focusedTab,
+    });
     const plan = planNotifications({
-      attention: this.#attention,
+      attention: { entries, available: true },
       notified: new Map(
         [...this.#notifications].map(([id, { revision, answerTyped }]) => [
           id,
@@ -298,9 +361,53 @@ export class AttentionPresenter {
     for (const entry of plan.update) {
       this.#update(entry);
     }
-    for (const entry of plan.post) {
+    const batch = delivery({
+      entries,
+      post: plan.post,
+      quiet,
+      summary: this.#summary,
+    });
+    this.#renderSummary(batch.summary);
+    for (const entry of batch.post) {
       this.#post(entry);
     }
+  }
+
+  #renderSummary(summary) {
+    const previous = this.#summary;
+    if (previous?.quiet !== summary?.quiet) {
+      this.#summaryNotification?.destroy(
+        MessageTray.NotificationDestroyedReason.SOURCE_CLOSED,
+      );
+      this.#summaryNotification = null;
+    }
+    this.#summary = summary;
+    if (!summary) return;
+    const title = countLabel(summary.entries.length);
+    const body = summary.entries.map(placeLabel).join(" · ");
+    if (this.#summaryNotification) {
+      this.#summaryNotification.title = title;
+      this.#summaryNotification.body = body;
+      return;
+    }
+    const source = this.#ensureSource();
+    const notification = new MessageTray.Notification({
+      source,
+      title,
+      body,
+      urgency: summary.quiet
+        ? MessageTray.Urgency.LOW
+        : MessageTray.Urgency.NORMAL,
+    });
+    notification.connect("activated", this.#openInbox);
+    notification.connect("destroy", () => {
+      if (this.#summaryNotification === notification) {
+        this.#summaryNotification = null;
+        if (!summary.quiet) this.#summary = null;
+      }
+    });
+    this.#summaryNotification = notification;
+    source.addNotification(notification);
   }
 
   #ensureSource() {

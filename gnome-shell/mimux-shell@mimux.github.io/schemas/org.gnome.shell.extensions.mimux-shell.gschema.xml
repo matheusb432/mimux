@@ -11,6 +11,14 @@
       <summary>Show the quake on the agent that waited longest</summary>
       <description>Shows the quake and asks it for the agent that has waited longest for an answer.</description>
     </key>
+    <key name="pending-shortcut" type="as">
+      <default><![CDATA[['<Control><Alt>space']]]></default>
+      <summary>Open the next pending session</summary>
+    </key>
+    <key name="inbox-shortcut" type="as">
+      <default><![CDATA[['<Control><Alt>i']]]></default>
+      <summary>Show the quake inbox</summary>
+    </key>
     <key name="indicator-always-visible" type="b">
       <default>false</default>
       <summary>Keep the agents indicator in the top bar</summary>

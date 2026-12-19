@@ -14,6 +14,8 @@ export const AttentionMark = Object.freeze({
 export const EMPTY_ATTENTION = Object.freeze({
   mark: AttentionMark.NONE,
   entries: Object.freeze([]),
+  reviews: Object.freeze([]),
+  inboxOpen: false,
   available: true,
 });
 
@@ -21,6 +23,8 @@ export const EMPTY_ATTENTION = Object.freeze({
 export const UNAVAILABLE_ATTENTION = Object.freeze({
   mark: AttentionMark.NONE,
   entries: Object.freeze([]),
+  reviews: Object.freeze([]),
+  inboxOpen: false,
   available: false,
 });
 
@@ -64,6 +68,11 @@ function decodeEntry(entry) {
     session: text(entry.session),
     tabSession: text(entry["tab-session"]) || text(entry.session),
     host: text(entry.host),
+    projectIcon:
+      entry["project-icon"] instanceof Uint8Array
+        ? entry["project-icon"]
+        : null,
+    projectColor: text(entry["project-color"]),
     maker: text(entry.maker),
     title: text(entry.title),
     kind: ["permission", "question", "failed"].includes(entry.kind)
@@ -88,7 +97,14 @@ export function decodeAttention(unpacked) {
   const entries = Array.isArray(unpacked?.entries)
     ? unpacked.entries.map(decodeEntry).filter((entry) => entry !== null)
     : [];
-  if (entries.length === 0) {
+  const reviews = Array.isArray(unpacked?.reviews)
+    ? unpacked.reviews
+        .map(decodeEntry)
+        .filter(Boolean)
+        .map((entry) => ({ ...entry, kind: "review", answers: [] }))
+    : [];
+  const inboxOpen = unpacked?.["inbox-open"] === true;
+  if (!entries.length && !reviews.length && !inboxOpen) {
     return EMPTY_ATTENTION;
   }
   const mark = [AttentionMark.NEEDS_OWNER, AttentionMark.FAILED].includes(
@@ -98,16 +114,31 @@ export function decodeAttention(unpacked) {
     : entries.some((entry) => entry.kind !== "failed")
       ? AttentionMark.NEEDS_OWNER
       : AttentionMark.FAILED;
-  return { mark, entries, available: true };
+  return {
+    mark: entries.length ? mark : AttentionMark.NONE,
+    entries,
+    reviews,
+    inboxOpen,
+    available: true,
+  };
 }
 
-/** The top bar's button: hidden while nothing needs the owner unless `alwaysVisible`. */
-export function indicatorView({ attention, alwaysVisible }) {
-  const count = attention.entries.length;
+/** Recompute urgency after snoozing, keeping completed questions out of the live count. */
+export function indicatorView({ entries, snoozed = [], alwaysVisible }) {
+  const reviews = entries.filter((entry) => entry.kind === "review").length;
+  const count = entries.length - reviews;
   return {
-    visible: count > 0 || alwaysVisible,
+    visible: entries.length > 0 || snoozed.length > 0 || alwaysVisible,
     count,
-    mark: count > 0 ? attention.mark : AttentionMark.NONE,
+    reviews,
+    mark:
+      count === 0
+        ? AttentionMark.NONE
+        : entries.some(
+              (entry) => entry.kind !== "failed" && entry.kind !== "review",
+            )
+          ? AttentionMark.NEEDS_OWNER
+          : AttentionMark.FAILED,
   };
 }
 
@@ -173,16 +204,6 @@ export function askLabel(entry) {
     default:
       return entry.detail === "" ? "Waits for you" : entry.detail;
   }
-}
-
-/** The menu's rows, in the quake's order. */
-export function menuRows(attention) {
-  return attention.entries.map((entry) => ({
-    id: entry.id,
-    place: placeLabel(entry),
-    ask: askLabel(entry),
-    failed: entry.kind === "failed",
-  }));
 }
 
 /**

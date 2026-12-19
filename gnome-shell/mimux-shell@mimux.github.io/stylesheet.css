@@ -29,19 +29,24 @@
   spacing: 4px;
 }
 
+.mimux-attention-quiet {
+  color: rgba(255, 255, 255, 0.74);
+}
+
 .mimux-attention-count {
   font-weight: bold;
 }
 
 .mimux-attention-waiting .mimux-attention-dot,
 .mimux-attention-preview-place.mimux-attention-waiting,
-.mimux-attention-row-place.mimux-attention-waiting {
+.mimux-attention-permission .mimux-attention-category,
+.mimux-attention-question .mimux-attention-category {
   color: #ffb547;
 }
 
 .mimux-attention-failed .mimux-attention-dot,
 .mimux-attention-preview-place.mimux-attention-failed,
-.mimux-attention-row-place.mimux-attention-failed {
+.mimux-attention-failed .mimux-attention-category {
   color: #ff6b6b;
 }
 
@@ -50,10 +55,93 @@
   font-weight: bold;
 }
 
+.popup-menu-item.mimux-attention-body {
+  padding: 0;
+}
+
+.mimux-attention-scroll {
+  width: 29em;
+  max-height: 32em;
+}
+
+.mimux-attention-heading {
+  padding: 10px 10px 4px;
+  font-weight: bold;
+}
+
+.mimux-attention-project {
+  icon-size: 16px;
+}
+
+.mimux-attention-header,
+.mimux-attention-request,
+.mimux-attention-answers,
+.mimux-attention-deferrals {
+  spacing: 7px;
+}
+
+.mimux-attention-summary {
+  spacing: 4px;
+}
+
+.mimux-attention-request {
+  font-size: 0.92em;
+}
+
 .mimux-attention-row-ask {
-  font-size: 0.9em;
-  color: rgba(255, 255, 255, 0.75);
-  max-width: 28em;
+  color: rgba(255, 255, 255, 0.91);
+  max-height: 2.8em;
+}
+
+.mimux-attention-category {
+  font-weight: bold;
+}
+
+.mimux-attention-heading,
+.mimux-attention-maker,
+.mimux-attention-age,
+.mimux-attention-hint,
+.mimux-attention-review .mimux-attention-category {
+  font-size: 0.88em;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.mimux-attention-answers,
+.mimux-attention-deferrals {
+  padding: 0 10px 7px;
+}
+
+.mimux-attention-button {
+  color: #fafafa;
+  border-radius: 8px;
+  padding: 5px 10px;
+  background-color: rgba(255, 255, 255, 0.09);
+}
+
+.mimux-attention-action {
+  font-size: 0.92em;
+  font-weight: bold;
+}
+
+.mimux-attention-row,
+.mimux-attention-wake,
+.mimux-attention-more {
+  padding: 8px 10px;
+  background-color: transparent;
+}
+
+.mimux-attention-button:hover,
+.mimux-attention-button:focus {
+  background-color: rgba(255, 255, 255, 0.19);
+}
+
+.mimux-attention-button:active {
+  background-color: rgba(255, 255, 255, 0.26);
+}
+
+.mimux-attention-inbox {
+  margin-top: 6px;
+  font-weight: bold;
 }
 
 .mimux-attention-preview {

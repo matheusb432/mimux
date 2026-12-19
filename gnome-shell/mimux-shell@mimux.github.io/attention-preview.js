@@ -144,11 +144,13 @@ export class AttentionPreview {
   }
 
   #show() {
-    const { place, ask, failed } = previewContent(this.#entry);
-    this.#place.style_class = failed
-      ? "mimux-attention-preview-place mimux-attention-failed"
-      : "mimux-attention-preview-place mimux-attention-waiting";
-    this.#place.text = place;
+    const { place, ask, failed, review } = previewContent(this.#entry);
+    this.#place.style_class = review
+      ? "mimux-attention-preview-place"
+      : failed
+        ? "mimux-attention-preview-place mimux-attention-failed"
+        : "mimux-attention-preview-place mimux-attention-waiting";
+    this.#place.text = review ? `${place} · Completed question` : place;
     this.#ask.text = ask;
     this.#card.show();
     this.#position();

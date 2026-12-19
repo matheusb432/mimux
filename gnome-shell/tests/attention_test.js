@@ -8,7 +8,8 @@ import {
   entryTarget,
   indicatorClick,
   indicatorView,
-  menuRows,
+  askLabel,
+  placeLabel,
   notificationContent,
   openSessionCommandline,
   planNotifications,
@@ -57,6 +58,8 @@ test("attention reads missing and malformed keys as defaults", () => {
       session: "",
       tabSession: "",
       host: "",
+      projectIcon: null,
+      projectColor: "",
       maker: "",
       title: "",
       kind: "question",
@@ -75,26 +78,69 @@ test("attention reads missing and malformed keys as defaults", () => {
   );
 });
 
+test("finished questions are separate from live waits and snoozed items stay reachable", () => {
+  const attention = decodeAttention({
+    reviews: [
+      entry("orchard", {
+        detail: "Proceed?",
+        "project-icon": new Uint8Array([5]),
+        "project-color": "#338844",
+      }),
+    ],
+    "inbox-open": true,
+  });
+  expect(attention.entries).toHaveLength(0);
+  expect(attention.inboxOpen).toBe(true);
+  const [question] = attention.reviews;
+  expect(question).toMatchObject({
+    kind: "review",
+    projectIcon: new Uint8Array([5]),
+    projectColor: "#338844",
+    answers: [],
+  });
+  expect(
+    indicatorView({ entries: [question], snoozed: [], alwaysVisible: false }),
+  ).toEqual({
+    visible: true,
+    count: 0,
+    reviews: 1,
+    mark: AttentionMark.NONE,
+  });
+  expect(
+    indicatorView({
+      entries: [],
+      snoozed: [{ entry: question }],
+      alwaysVisible: false,
+    }).visible,
+  ).toBe(true);
+});
+
 test("the indicator counts the entries, tinted by the mark, and hides when none", () => {
   const two = attention(entry("a"), entry("b", { kind: "failed" }));
-  expect(indicatorView({ attention: two, alwaysVisible: false })).toEqual({
-    visible: true,
-    count: 2,
-    mark: AttentionMark.NEEDS_OWNER,
-  });
+  expect(indicatorView({ entries: two.entries, alwaysVisible: false })).toEqual(
+    {
+      visible: true,
+      count: 2,
+      reviews: 0,
+      mark: AttentionMark.NEEDS_OWNER,
+    },
+  );
   const failed = decodeAttention({
     mark: "failed",
     entries: [entry("b", { kind: "failed" })],
   });
-  expect(indicatorView({ attention: failed, alwaysVisible: false }).mark).toBe(
-    AttentionMark.FAILED,
+  expect(
+    indicatorView({ entries: failed.entries, alwaysVisible: false }).mark,
+  ).toBe(AttentionMark.FAILED);
+  expect(indicatorView({ entries: [], alwaysVisible: false })).toEqual({
+    visible: false,
+    count: 0,
+    reviews: 0,
+    mark: AttentionMark.NONE,
+  });
+  expect(indicatorView({ entries: [], alwaysVisible: true }).visible).toBe(
+    true,
   );
-  expect(
-    indicatorView({ attention: EMPTY_ATTENTION, alwaysVisible: false }),
-  ).toEqual({ visible: false, count: 0, mark: AttentionMark.NONE });
-  expect(
-    indicatorView({ attention: EMPTY_ATTENTION, alwaysVisible: true }).visible,
-  ).toBe(true);
 });
 
 test("the indicator opens the first entry on left click and the menu on right click", () => {
@@ -145,15 +191,11 @@ test("menu rows and notifications name the session, host, and what it asks", () 
       answers: [["retry", "Retry turn"]],
     }),
   );
-  expect(menuRows(read)).toEqual([
-    { id: "a", place: "a on gus", ask: "Asks to run just test", failed: false },
-    { id: "q", place: "q", ask: "Which way?", failed: false },
-    {
-      id: "f",
-      place: "f",
-      ask: "Its turn failed: overloaded",
-      failed: true,
-    },
+  expect(read.entries.map(placeLabel)).toEqual(["a on gus", "q", "f"]);
+  expect(read.entries.map(askLabel)).toEqual([
+    "Asks to run just test",
+    "Which way?",
+    "Its turn failed: overloaded",
   ]);
   expect(notificationContent(read.entries[0])).toEqual({
     title: "Claude · a on gus",
@@ -261,7 +303,7 @@ test("a typed answer updates its wait's notification in place to offer only Open
     body: "Answer typed, dialog still open; finish it in its terminal",
     actions: [{ key: "open", label: "Open" }],
   });
-  expect(menuRows(attention(typed))[0].ask).toBe(
+  expect(askLabel(typedEntry)).toBe(
     "Answer typed, dialog still open; finish it in its terminal",
   );
   expect(

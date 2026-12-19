@@ -634,7 +634,7 @@ async function checks(record) {
     expect((await calls("Summoned")).length === 0, "nothing summoned it");
   });
 
-  await attentionChecks(record, quakeWindow);
+  await attentionChecks(record, quakeWindow, keys);
 
   await record("lists the Ask window only while it shows", async () => {
     launch(`gjs -m ${harness}/other-window.js`, { MIMUX_CHECK_ASK: "1" });
@@ -822,6 +822,27 @@ const setAvailable = (available) =>
 
 const indicator = () => Main.panel.statusArea[`${SHELL_UUID}-attention`];
 
+function menuWidgets(name) {
+  const matching = [];
+  const visit = (actor) => {
+    if (
+      actor.mapped &&
+      actor.has_style_class_name?.(`mimux-attention-${name}`)
+    ) {
+      matching.push(actor);
+    }
+    for (const child of actor.get_children()) visit(child);
+  };
+  visit(indicator().menu.actor);
+  return matching;
+}
+
+async function pressMenu(name, index = 0) {
+  const widget = await waitFor(`menu ${name}`, () => menuWidgets(name)[index]);
+  await sleep(180);
+  await click(widget, Clutter.BUTTON_PRIMARY);
+}
+
 function previewText() {
   const preview = Main.uiGroup
     .get_children()
@@ -960,7 +981,7 @@ async function bannerOf(notification) {
  * stand-in quake lists as waiting; the checks change that list as an answer from the phone or the
  * CLI would. Starts and ends with the quake hidden.
  */
-async function attentionChecks(record, quakeWindow) {
+async function attentionChecks(record, quakeWindow, keys) {
   const hidden = async () => (await shellState()) === "hidden";
   const shown = async () => (await shellState()) === "shown";
 
@@ -1087,11 +1108,11 @@ async function attentionChecks(record, quakeWindow) {
       await sleep(500);
       expect(!previewText(), "the menu replaces the preview");
       await shoot("attention-menu");
-      const items = indicator().menu._getMenuItems();
-      expect(items.length === 4, `a header and three rows: ${items.length}`);
+      const items = menuWidgets("row");
+      expect(items.length === 3, `three rows: ${items.length}`);
       const opened = sessionWindowOpens().length;
       expect(opened === beforeClick + 2, "one open per primary click");
-      await click(items[1], Clutter.BUTTON_PRIMARY);
+      await click(items[0], Clutter.BUTTON_PRIMARY);
       expectOpens(
         await openAfter("the session window asked for atlas", opened),
         "atlas",
@@ -1103,10 +1124,7 @@ async function attentionChecks(record, quakeWindow) {
 
       indicator().menu.open();
       await sleep(500);
-      await click(
-        indicator().menu._getMenuItems()[2],
-        Clutter.BUTTON_SECONDARY,
-      );
+      await click(menuWidgets("row")[1], Clutter.BUTTON_SECONDARY);
       await waitFor("the quake on quill", async () =>
         (await calls("ShowAgent")).some((call) => call.id === QUILL.id),
       );
@@ -1403,6 +1421,132 @@ async function attentionChecks(record, quakeWindow) {
         posted.destroy();
       }
       await setAgents([]);
+    },
+  );
+  await record(
+    "completed questions are quiet, and the global shortcuts reach a pending session and the inbox",
+    async () => {
+      const review = { ...QUILL, revision: 91, kind: "review" };
+      await setAgents([review]);
+      await waitFor("review indicator", () =>
+        indicator().accessible_name.includes("1 for review"),
+      );
+      expect(!mimuxNotifications().length, "review questions do not notify");
+      const opened = sessionWindowOpens().length;
+      await combo(
+        keys,
+        Clutter.KEY_Control_L,
+        Clutter.KEY_Alt_L,
+        Clutter.KEY_space,
+      );
+      expectOpens(await openAfter("shortcut to quill", opened), "quill");
+      await combo(
+        keys,
+        Clutter.KEY_Control_L,
+        Clutter.KEY_Alt_L,
+        Clutter.KEY_i,
+      );
+      await waitFor(
+        "the inbox shortcut",
+        async () =>
+          (await calls("Summoned")).at(-1)?.reason === "inbox" &&
+          (await shown()),
+      );
+      await shell("Hide");
+      await waitFor("the quake to hide", hidden);
+      await setAgents([]);
+    },
+  );
+
+  await record(
+    "skip, snooze, wake and inline answers operate on the selected wait",
+    async () => {
+      const atlas = { ...ATLAS, revision: 101 };
+      const quill = { ...QUILL, revision: 102 };
+      await setAgents([atlas, quill]);
+      await waitFor(
+        "two waiting agents",
+        () => indicator().accessible_name === "2 need you",
+      );
+      await click(indicator(), Clutter.BUTTON_SECONDARY);
+      await pressMenu("more");
+      await pressMenu("skip");
+      await waitFor(
+        "quill first",
+        () => menuWidgets("row-place")[0]?.text === "quill",
+      );
+      await pressMenu("more");
+      await pressMenu("snooze");
+      await waitFor("quill snoozed", () =>
+        indicator().accessible_name.includes("1 snoozed"),
+      );
+      await shoot("attention-snoozed");
+      await pressMenu("wake");
+      await waitFor(
+        "both back",
+        () => indicator().accessible_name === "2 need you",
+      );
+      await pressMenu("answer");
+      await waitFor("answer to the exact question", async () =>
+        (await calls("AnswerAgent")).some(
+          (call) =>
+            call.id === QUILL.id &&
+            call.revision === quill.revision &&
+            call.answer === "option-0",
+        ),
+      );
+      await waitFor(
+        "remaining agent",
+        () => indicator().accessible_name === "1 needs you",
+      );
+      const before = (await calls("Summoned")).length;
+      await click(indicator(), Clutter.BUTTON_SECONDARY);
+      await pressMenu("inbox");
+      await waitFor(
+        "inbox from the menu",
+        async () =>
+          (await calls("Summoned"))
+            .slice(before)
+            .some((call) => call.reason === "inbox") && (await shown()),
+      );
+      await shell("Hide");
+      await waitFor("the quake to hide", hidden);
+      await setAgents([]);
+      await waitFor("old waits to leave", () => !mimuxNotifications().length);
+    },
+  );
+
+  await record(
+    "one quiet summary follows arrivals while answering and releases the remaining request",
+    async () => {
+      const review = { ...QUILL, revision: 108, kind: "review" };
+      const atlas = { ...ATLAS, revision: 109 };
+      const lumen = { ...LUMEN, revision: 110 };
+      await setAgents([review]);
+      await waitFor("review", () => indicator().visible);
+      await click(indicator(), Clutter.BUTTON_SECONDARY);
+      await waitFor("menu open", () => indicator().menu.isOpen);
+      await setAgents([review, atlas]);
+      const summary = await waitFor("quiet summary", () =>
+        mimuxNotifications().find((n) => n.title === "1 needs you"),
+      );
+      await setAgents([review, atlas, lumen]);
+      await waitFor(
+        "summary updated",
+        () =>
+          summary.title === "2 need you" && mimuxNotifications().length === 1,
+      );
+      await setAgents([review, lumen]);
+      await waitFor(
+        "already answered agent removed",
+        () => summary.body === "lumen",
+      );
+      indicator().menu.close();
+      await waitFor("the remaining notification", () =>
+        mimuxNotifications().some((n) => n.title.includes("lumen")),
+      );
+      await setAgents([]);
+      await waitFor("summary cleared", () => !mimuxNotifications().length);
     },
   );
 }

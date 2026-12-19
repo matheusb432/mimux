@@ -8,6 +8,7 @@ function paragraph(text) {
 export function previewContent(entry) {
   return {
     place: paragraph(placeLabel(entry)),
+    review: entry.kind === "review",
     ask: paragraph(askLabel(entry)),
     failed: entry.kind === "failed",
   };

@@ -80,7 +80,7 @@ function placement() {
 
 function attention() {
   const listed = available ? agents : [];
-  const entries = listed.map((agent) => ({
+  const encode = (agent) => ({
     id: new GLib.Variant("s", agent.id),
     revision: new GLib.Variant("t", agent.revision ?? 1),
     session: new GLib.Variant("s", agent.session ?? agent.id),
@@ -89,17 +89,25 @@ function attention() {
     title: new GLib.Variant("s", agent.title ?? ""),
     kind: new GLib.Variant("s", agent.kind ?? "permission"),
     detail: new GLib.Variant("s", agent.detail ?? ""),
-    "since-ms": new GLib.Variant("x", agent.sinceMs ?? 0),
+    "since-ms": new GLib.Variant("x", agent.sinceMs ?? Date.now() - 120_000),
+    "project-color": new GLib.Variant("s", agent.color ?? "#8adcee"),
     answers: new GLib.Variant("a(ss)", agent.answers ?? []),
     shown: new GLib.Variant("b", agent.shown ?? false),
-  }));
-  const failedOnly = listed.every((agent) => agent.kind === "failed");
+  });
+  const waits = listed.filter((agent) => agent.kind !== "review");
+  const reviews = listed.filter((agent) => agent.kind === "review");
+  const failedOnly = waits.every((agent) => agent.kind === "failed");
   return new GLib.Variant("a{sv}", {
     mark: new GLib.Variant(
       "s",
-      listed.length === 0 ? "" : failedOnly ? "failed" : "needs-owner",
+      waits.length === 0 ? "" : failedOnly ? "failed" : "needs-owner",
     ),
-    entries: new GLib.Variant("aa{sv}", entries),
+    entries: new GLib.Variant("aa{sv}", waits.map(encode)),
+    reviews: new GLib.Variant("aa{sv}", reviews.map(encode)),
+    "inbox-open": new GLib.Variant(
+      "b",
+      listed.some((agent) => agent.inboxOpen),
+    ),
     available: new GLib.Variant("b", available),
   });
 }

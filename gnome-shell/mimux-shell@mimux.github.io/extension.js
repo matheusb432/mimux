@@ -83,6 +83,7 @@ export default class MimuxShell extends Extension {
       settings: this._settings,
       uuid: this.uuid,
       openInSessionWindow: (entry) => this._openInSessionWindow(entry),
+      openInbox: () => this._defaultQuake()?.show("inbox"),
       showInQuake: (id) => this._defaultQuake()?.showAgent(id),
       answer: (entry, key, refused) =>
         this._defaultQuake()?.answerAgent(entry, key, refused),
@@ -157,6 +158,21 @@ export default class MimuxShell extends Extension {
       () => this._defaultQuake()?.show("waiting-agent"),
     );
 
+    Main.wm.addKeybinding(
+      "pending-shortcut",
+      this._settings,
+      Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+      modes,
+      () => this._attention.openPending(),
+    );
+    Main.wm.addKeybinding(
+      "inbox-shortcut",
+      this._settings,
+      Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+      modes,
+      () => this._defaultQuake()?.show("inbox"),
+    );
+
     this._service = Gio.DBusExportedObject.wrapJSObject(
       SHELL_INTERFACE_XML,
       this._serviceImplementation(),
@@ -179,6 +195,8 @@ export default class MimuxShell extends Extension {
   }
 
   disable() {
+    Main.wm.removeKeybinding("pending-shortcut");
+    Main.wm.removeKeybinding("inbox-shortcut");
     Main.wm.removeKeybinding("toggle-shortcut");
     Main.wm.removeKeybinding("waiting-agent-shortcut");
     for (const [object, signal] of this._defaultIdSignals) {
@@ -258,6 +276,7 @@ export default class MimuxShell extends Extension {
       return;
     }
     this._defaultId = id;
+    this._attention.resetPort();
     this._followFocusedTab();
     this._announceAttentionQuake();
     if (id === null) {
@@ -435,7 +454,10 @@ export default class MimuxShell extends Extension {
       const state = actions.get_action_state("context");
       const [, host, session] =
         state?.get_type_string() === "(bsss)" ? state.deepUnpack() : [];
-      this._attention.setFocusedTab(session ? { host, session } : null);
+      this._attention.setFocusedTab(
+        session ? { host, session } : null,
+        id === quake,
+      );
     };
     this._focusedActions = actions;
     this._focusedSignals = [
