@@ -33,14 +33,17 @@ pub fn attention_variant(attention: &DeskAttention) -> glib::Variant {
     dict.end()
 }
 
-/// One entry: `id`, `revision`, `session`, `host` (empty on this machine), `maker`, `title`,
-/// `kind` (`permission`, `question`, or `failed`), `detail`, `since-ms` since the Unix epoch,
-/// `answers` as `a(ss)` of an answer's key and label, and `answer-typed`.
+/// One entry: `id`, `revision`, `session`, a companion’s `tab-session`, `host` (empty on this
+/// machine), `maker`, `title`, `kind` (`permission`, `question`, or `failed`), `detail`, `since-ms`
+/// since the Unix epoch, `answers` as `a(ss)` of an answer's key and label, and `answer-typed`.
 fn entry_variant(entry: &DeskAttentionEntry) -> glib::Variant {
     let dict = VariantDict::new(None);
     dict.insert("id", entry.id.as_str());
     dict.insert("revision", entry.revision.get());
     dict.insert("session", entry.session.name().to_string());
+    if let Some(base) = entry.session.companion_base() {
+        dict.insert("tab-session", base.name().to_string());
+    }
     dict.insert(
         "host",
         entry
@@ -184,7 +187,7 @@ mod tests {
                 revision: AgentActivityRevision::new(7),
                 session: HostSession::remote(
                     RemoteHost::try_new("gus".to_owned()).unwrap(),
-                    SessionName::try_new("work".to_owned()).unwrap(),
+                    SessionName::try_new("scratch-work".to_owned()).unwrap(),
                 ),
                 harness: AgentHarness::ClaudeCode,
                 title: "Refactor".to_owned(),
@@ -214,6 +217,14 @@ mod tests {
             Some("gus/claude/c-1")
         );
         assert_eq!(entry.lookup::<u64>("revision").unwrap(), Some(7));
+        assert_eq!(
+            entry.lookup::<String>("session").unwrap().as_deref(),
+            Some("scratch-work")
+        );
+        assert_eq!(
+            entry.lookup::<String>("tab-session").unwrap().as_deref(),
+            Some("work")
+        );
         assert_eq!(
             entry.lookup::<String>("host").unwrap().as_deref(),
             Some("gus")

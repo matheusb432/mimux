@@ -21,6 +21,7 @@ import {
 import { delay, MonitorConnectors } from "./monitors.js";
 import { CopySelection, copyRequest } from "./policy/copy.js";
 import {
+  applicationObjectPath,
   defaultQuakeId,
   isAskApplicationId,
   QUAKE_ID_NAMESPACE,
@@ -86,6 +87,7 @@ export default class MimuxShell extends Extension {
       answer: (entry, key, refused) =>
         this._defaultQuake()?.answerAgent(entry, key, refused),
     });
+    this._followFocusedTab();
     this._defaultIdSignals = [
       [
         this._settings,
@@ -106,6 +108,7 @@ export default class MimuxShell extends Extension {
         this._trackWindow(window, { fresh: true }),
       ),
       global.display.connect("notify::focus-window", () => {
+        this._followFocusedTab();
         for (const quake of this._quakes.values()) {
           quake.focusChanged();
         }
@@ -208,6 +211,7 @@ export default class MimuxShell extends Extension {
     this._quakes.clear();
     this._askWindows.destroy();
     this._askWindows = null;
+    this._forgetFocusedTab();
     this._attention.destroy();
     this._attention = null;
     this._monitors.destroy();
@@ -254,6 +258,7 @@ export default class MimuxShell extends Extension {
       return;
     }
     this._defaultId = id;
+    this._followFocusedTab();
     this._announceAttentionQuake();
     if (id === null) {
       this._attention?.setAttention(UNAVAILABLE_ATTENTION);
@@ -397,6 +402,48 @@ export default class MimuxShell extends Extension {
   }
 
   // The default quake's agents that need the owner.
+
+  _forgetFocusedTab() {
+    if (this._focusedActions) {
+      for (const signal of this._focusedSignals) {
+        this._focusedActions.disconnect(signal);
+      }
+      this._focusedActions = null;
+    }
+    this._attention.setFocusedTab(null);
+  }
+
+  // The same context action that the Ask window reads. Follow it while the
+  // window has focus so ordinary tab switches also change the dot's target.
+  _followFocusedTab() {
+    this._forgetFocusedTab();
+    const window = global.display.focus_window;
+    const quake = this._defaultQuakeId();
+    if (!window || !quake) {
+      return;
+    }
+    const id = applicationIdOf(window);
+    if (id !== quake && id !== sessionWindowApplicationIdBeside(quake)) {
+      return;
+    }
+    const actions = Gio.DBusActionGroup.get(
+      Gio.DBus.session,
+      window.get_gtk_unique_bus_name() ?? id,
+      applicationObjectPath(id),
+    );
+    const update = () => {
+      const state = actions.get_action_state("context");
+      const [, host, session] =
+        state?.get_type_string() === "(bsss)" ? state.deepUnpack() : [];
+      this._attention.setFocusedTab(session ? { host, session } : null);
+    };
+    this._focusedActions = actions;
+    this._focusedSignals = [
+      actions.connect("action-added::context", update),
+      actions.connect("action-state-changed::context", update),
+    ];
+    update();
+  }
 
   /**
    * Shows `entry`'s session in the session window on the default quake's port through

@@ -32,6 +32,7 @@ export const EntryTarget = Object.freeze({
 
 /** Pointer buttons as Clutter numbers them. */
 const PRIMARY_BUTTON = 1;
+const MIDDLE_BUTTON = 2;
 const SECONDARY_BUTTON = 3;
 
 /** The answers a notification offers as buttons, besides Open. */
@@ -61,6 +62,7 @@ function decodeEntry(entry) {
     id: entry.id,
     revision: typeof entry.revision === "number" ? entry.revision : 0,
     session: text(entry.session),
+    tabSession: text(entry["tab-session"]) || text(entry.session),
     host: text(entry.host),
     maker: text(entry.maker),
     title: text(entry.title),
@@ -109,12 +111,42 @@ export function indicatorView({ attention, alwaysVisible }) {
   };
 }
 
-export function indicatorClick(attention, button) {
+/** Multiple agents, including scratch companions, can share a single tab. */
+export function indicatorEntry({ entries }, focusedTab) {
+  if (!focusedTab) {
+    return entries[0];
+  }
+  const seen = new Set();
+  let takeNext = false;
+  for (const entry of entries) {
+    const key = JSON.stringify([entry.host, entry.tabSession]);
+    if (seen.has(key)) {
+      continue;
+    }
+    if (takeNext) {
+      return entry;
+    }
+    seen.add(key);
+    takeNext =
+      entry.host === focusedTab.host && entry.tabSession === focusedTab.session;
+  }
+  return entries[0];
+}
+
+export function indicatorClick(attention, button, focusedTab) {
   if (button === SECONDARY_BUTTON) {
     return { toggleMenu: true };
   }
-  const [first] = attention.entries;
-  return button === PRIMARY_BUTTON && first ? { open: first } : {};
+  if (button === MIDDLE_BUTTON && attention.entries.length) {
+    return { open: attention.entries[0], target: EntryTarget.QUAKE };
+  }
+  if (button === PRIMARY_BUTTON && attention.entries.length) {
+    return {
+      open: indicatorEntry(attention, focusedTab),
+      target: EntryTarget.SESSION_WINDOW,
+    };
+  }
+  return {};
 }
 
 /** Where an entry's session runs, as its menu row and notification name it. */

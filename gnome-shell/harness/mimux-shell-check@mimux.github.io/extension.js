@@ -822,6 +822,23 @@ const setAvailable = (available) =>
 
 const indicator = () => Main.panel.statusArea[`${SHELL_UUID}-attention`];
 
+function previewText() {
+  const preview = Main.uiGroup
+    .get_children()
+    .find(
+      (actor) =>
+        actor.mapped && actor.has_style_class_name?.("mimux-attention-preview"),
+    );
+  if (!preview) {
+    return "";
+  }
+  const labels = (actor) =>
+    actor instanceof St.Label
+      ? actor.text
+      : actor.get_children().map(labels).join(" ");
+  return labels(preview);
+}
+
 function mimuxNotifications() {
   const source = Main.messageTray
     .getSources()
@@ -895,12 +912,17 @@ function viewsOf(notification, root) {
   return found;
 }
 
-/** Clicks the middle of `actor` with `button`. */
-async function click(actor, button) {
+function moveOnto(actor) {
   const [x, y] = actor.get_transformed_position();
   const [width, height] = actor.get_transformed_size();
   const mouse = pointer();
   mouse.notify_absolute_motion(now(), x + width / 2, y + height / 2);
+  return mouse;
+}
+
+/** Clicks the middle of `actor` with `button`. */
+async function click(actor, button) {
+  const mouse = moveOnto(actor);
   await sleep(100);
   mouse.notify_button(now(), button, Clutter.ButtonState.PRESSED);
   await sleep(60);
@@ -1024,6 +1046,22 @@ async function attentionChecks(record, quakeWindow) {
       );
       await shoot("attention-indicator");
       const beforeClick = sessionWindowOpens().length;
+      const focus = global.display.focus_window;
+      const mouse = moveOnto(indicator());
+      await waitFor(
+        "preview of the first agent",
+        () =>
+          previewText().includes("atlas on gus") &&
+          previewText().includes("just test"),
+      );
+      expect(
+        !indicator().menu.isOpen && global.display.focus_window === focus,
+        "hover leaves the menu closed and focus in place",
+      );
+      await sleep(200);
+      await shoot("attention-preview");
+      mouse.notify_absolute_motion(now(), 300, 300);
+      await waitFor("preview to leave", () => !previewText());
       await click(indicator(), Clutter.BUTTON_PRIMARY);
       expect(!indicator().menu.isOpen, "a primary click skips the menu");
       expectOpens(
@@ -1033,19 +1071,32 @@ async function attentionChecks(record, quakeWindow) {
         "gus",
       );
       await waitFor("the first session to take focus", sessionWindowFocused);
-
+      mouse.notify_absolute_motion(now(), 300, 300);
+      await sleep(100);
+      moveOnto(indicator());
+      await waitFor("preview of the next agent", () =>
+        previewText().includes(QUILL.detail),
+      );
+      await click(indicator(), Clutter.BUTTON_PRIMARY);
+      expectOpens(
+        await openAfter("the indicator to cycle to quill", beforeClick + 1),
+        "quill",
+      );
       await click(indicator(), Clutter.BUTTON_SECONDARY);
       await waitFor("the indicator menu", () => indicator().menu.isOpen);
       await sleep(500);
+      expect(!previewText(), "the menu replaces the preview");
       await shoot("attention-menu");
       const items = indicator().menu._getMenuItems();
       expect(items.length === 4, `a header and three rows: ${items.length}`);
       const opened = sessionWindowOpens().length;
-      expect(opened === beforeClick + 1, "the indicator opened one session");
-      await click(items[2], Clutter.BUTTON_PRIMARY);
+      expect(opened === beforeClick + 2, "one open per primary click");
+      await click(items[1], Clutter.BUTTON_PRIMARY);
       expectOpens(
-        await openAfter("the session window asked for quill", opened),
-        "quill",
+        await openAfter("the session window asked for atlas", opened),
+        "atlas",
+        "--host",
+        "gus",
       );
       await waitFor("the session window to take focus", sessionWindowFocused);
       expect(await hidden(), "a click on a row leaves the quake hidden");
@@ -1065,6 +1116,16 @@ async function attentionChecks(record, quakeWindow) {
         "a secondary click on a row opens no session window",
       );
       indicator().menu.close();
+      await shell("Hide");
+      await waitFor("the quake to hide", hidden);
+
+      await click(indicator(), Clutter.BUTTON_MIDDLE);
+      await waitFor(
+        "middle-click to open the first agent in the quake",
+        async () =>
+          (await calls("ShowAgent")).at(-1)?.id === ATLAS.id && (await shown()),
+      );
+      expect(!indicator().menu.isOpen, "middle-click skips the menu");
       await shell("Hide");
       await waitFor("the quake to hide", hidden);
 

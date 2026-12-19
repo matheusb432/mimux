@@ -34,16 +34,19 @@
 }
 
 .mimux-attention-waiting .mimux-attention-dot,
+.mimux-attention-preview-place.mimux-attention-waiting,
 .mimux-attention-row-place.mimux-attention-waiting {
   color: #ffb547;
 }
 
 .mimux-attention-failed .mimux-attention-dot,
+.mimux-attention-preview-place.mimux-attention-failed,
 .mimux-attention-row-place.mimux-attention-failed {
   color: #ff6b6b;
 }
 
-.mimux-attention-row-place {
+.mimux-attention-row-place,
+.mimux-attention-preview-place {
   font-weight: bold;
 }
 
@@ -51,4 +54,26 @@
   font-size: 0.9em;
   color: rgba(255, 255, 255, 0.75);
   max-width: 28em;
+}
+
+.mimux-attention-preview {
+  max-width: 27em;
+  padding: 12px 16px;
+  spacing: 6px;
+  color: #fafafa;
+  background-color: rgba(32, 32, 36, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  box-shadow: 0 4px 12px 0 rgba(0, 0, 0, 0.28);
+}
+
+.mimux-attention-preview-ask {
+  max-height: 4.5em;
+}
+
+.mimux-attention-preview-hints {
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 0.88em;
+  color: rgba(255, 255, 255, 0.74);
 }

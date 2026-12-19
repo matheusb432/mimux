@@ -77,10 +77,24 @@ function recordOpen() {
   stream.close(null);
 }
 
+const application = new Gtk.Application({ application_id: applicationId });
 if (sessionWindow) {
   recordOpen();
+  const context = Gio.SimpleAction.new_stateful(
+    "context",
+    null,
+    new GLib.Variant("(bsss)", [false, "", "", ""]),
+  );
+  application.add_action(context);
+  application.connect("activate", () => {
+    const [, bytes] = GLib.file_get_contents(
+      `${GLib.getenv("CHECK_OUT")}/opens.jsonl`,
+    );
+    const last = new TextDecoder().decode(bytes).trimEnd().split("\n").at(-1);
+    const [, , , session, , host = ""] = JSON.parse(last).arguments;
+    context.set_state(new GLib.Variant("(bsss)", [true, host, session, ""]));
+  });
 }
-const application = new Gtk.Application({ application_id: applicationId });
 application.connect("activate", () => {
   const running = application.get_active_window();
   if (sessionWindow && running !== null) {

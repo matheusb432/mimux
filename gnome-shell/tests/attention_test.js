@@ -55,6 +55,7 @@ test("attention reads missing and malformed keys as defaults", () => {
       id: "a",
       revision: 0,
       session: "",
+      tabSession: "",
       host: "",
       maker: "",
       title: "",
@@ -98,11 +99,40 @@ test("the indicator counts the entries, tinted by the mark, and hides when none"
 
 test("the indicator opens the first entry on left click and the menu on right click", () => {
   const two = attention(entry("z"), entry("a"));
-  expect(indicatorClick(two, 1)).toEqual({ open: two.entries[0] });
+  expect(indicatorClick(two, 1)).toEqual({
+    open: two.entries[0],
+    target: EntryTarget.SESSION_WINDOW,
+  });
   expect(indicatorClick(two, 3)).toEqual({ toggleMenu: true });
-  expect(indicatorClick(two, 2)).toEqual({});
+  expect(indicatorClick(two, 2)).toEqual({
+    open: two.entries[0],
+    target: EntryTarget.QUAKE,
+  });
+  expect(indicatorClick(EMPTY_ATTENTION, 2)).toEqual({});
   expect(indicatorClick(EMPTY_ATTENTION, 1)).toEqual({});
   expect(indicatorClick(EMPTY_ATTENTION, 3)).toEqual({ toggleMenu: true });
+});
+
+test("the indicator cycles distinct tabs in inbox order on the focused host", () => {
+  const pending = attention(
+    entry("scratch-oak", { "tab-session": "oak" }),
+    entry("elm"),
+    entry("oak"),
+    entry("remote", { session: "oak", host: "east" }),
+  );
+  const next = (session, host = "") =>
+    indicatorClick(pending, 1, { session, host }).open.id;
+  expect(next("elsewhere")).toBe("scratch-oak");
+  expect(next("oak")).toBe("elm");
+  expect(next("elm")).toBe("remote");
+  expect(next("oak", "east")).toBe("scratch-oak");
+  expect(indicatorClick(pending, 3, { session: "oak", host: "" })).toEqual({
+    toggleMenu: true,
+  });
+  const one = attention(entry("oak"));
+  expect(indicatorClick(one, 1, { session: "oak", host: "" }).open.id).toBe(
+    "oak",
+  );
 });
 
 test("menu rows and notifications name the session, host, and what it asks", () => {

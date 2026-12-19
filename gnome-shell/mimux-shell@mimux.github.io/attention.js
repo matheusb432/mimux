@@ -13,12 +13,14 @@ import * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 
+import { AttentionPreview } from "./attention-preview.js";
 import {
   AttentionMark,
   EMPTY_ATTENTION,
   EntryTarget,
   entryTarget,
   indicatorClick,
+  indicatorEntry,
   indicatorView,
   menuRows,
   notificationContent,
@@ -103,6 +105,8 @@ export class AttentionPresenter {
   #answer;
   #attention = EMPTY_ATTENTION;
   #button = null;
+  #preview;
+  #focusedTab = null;
   #dot = null;
   #count = null;
   #source = null;
@@ -133,6 +137,7 @@ export class AttentionPresenter {
     }
     this.#source?.destroy();
     this.#source = null;
+    this.#preview.destroy();
     this.#button?.destroy();
     this.#button = null;
   }
@@ -144,6 +149,11 @@ export class AttentionPresenter {
   setAttention(attention) {
     this.#attention = attention;
     this.#render();
+  }
+
+  setFocusedTab(tab) {
+    this.#focusedTab = tab;
+    this.#preview.setEntry(indicatorEntry(this.#attention, tab));
   }
 
   /** Shows `entry`'s session in `target`, an `EntryTarget`. */
@@ -178,6 +188,7 @@ export class AttentionPresenter {
     box.add_child(this.#dot);
     box.add_child(this.#count);
     button.add_child(box);
+    this.#preview = new AttentionPreview(button);
     // GNOME 51's PanelMenu gesture runs before captured events. Older shells
     // toggle the menu in the button's event handler.
     button._clickGesture?.set_enabled(false);
@@ -189,12 +200,16 @@ export class AttentionPresenter {
       if (event.type() !== Clutter.EventType.BUTTON_PRESS) {
         return Clutter.EVENT_PROPAGATE;
       }
-      const action = indicatorClick(this.#attention, event.get_button());
+      const action = indicatorClick(
+        this.#attention,
+        event.get_button(),
+        this.#focusedTab,
+      );
       if (action.toggleMenu) {
         button.menu.toggle();
       } else if (action.open) {
         button.menu.close();
-        this.#openInSessionWindow(action.open);
+        this.#show(action.open, action.target);
       }
       return Clutter.EVENT_STOP;
     });
@@ -209,6 +224,7 @@ export class AttentionPresenter {
     });
     const button = this.#button;
     button.visible = view.visible;
+    this.#preview.setEntry(indicatorEntry(this.#attention, this.#focusedTab));
     this.#count.text = `${view.count}`;
     for (const name of ["mimux-attention-waiting", "mimux-attention-failed"]) {
       button.remove_style_class_name(name);
