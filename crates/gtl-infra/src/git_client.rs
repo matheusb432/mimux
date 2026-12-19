@@ -447,7 +447,14 @@ impl GitClient for HybridGitClient {
     ) -> anyhow::Result<GitEffect<String>> {
         let output = crate::git_process::run_unattended_until(
             repo_path,
-            &["merge", "--ff-only", "--quiet", revision.as_ref()],
+            &[
+                "merge",
+                "--ff-only",
+                "--no-autostash",
+                "--no-overwrite-ignore",
+                "--quiet",
+                revision.as_ref(),
+            ],
             timeout,
         )?;
         Ok(if output.success() {

@@ -4,16 +4,16 @@
 use std::time::Duration;
 
 use gtl_models::{
-    git::{BranchName, CommitCount, GitHead, GitRevision, RemoteName},
+    git::{
+        BranchName, CommitCount, GitHead, GitHeadState, GitObjectId, GitRange, GitRevision,
+        RemoteName,
+    },
     paths::RepositoryRoot,
-    projects::branches::PeerSync,
+    projects::branches::{CheckoutRefs, PeerSync, RemoteDivergence},
     repository::status::StatusChanges,
 };
 
-use crate::{
-    ports::{GitClient, GitEffect, PeerCheckouts},
-    projects::branches::read_divergence,
-};
+use crate::ports::{GitClient, GitEffect, LfsCopy, PeerCheckouts};
 
 /// A fast-forward, with its hooks and Git LFS checkout filters, gives up after this long.
 pub const FAST_FORWARD_TIMEOUT: Duration = Duration::from_mins(5);
@@ -21,6 +21,7 @@ pub const FAST_FORWARD_TIMEOUT: Duration = Duration::from_mins(5);
 pub struct FastForwardFromPeer<'request> {
     pub checkout: &'request RepositoryRoot,
     pub peer: &'request RemoteName,
+    pub listed: &'request CheckoutRefs,
 }
 
 /// What became of the checkout.
@@ -39,8 +40,8 @@ pub enum PeerFastForward {
     Refused(String),
 }
 
-/// Fast-forwards the checkout's branch to the peer's copy as its remote-tracking ref last
-/// recorded it, when the branch is only behind and the checkout clean, after copying the peer's
+/// Fast-forwards the checkout's branch to the peer's copy when the probe and fetched branch agree
+/// on its tip, the branch is only behind and the checkout clean, after copying the peer's
 /// missing Git LFS objects. Each Git process gives up after [`FAST_FORWARD_TIMEOUT`].
 ///
 /// # Errors
@@ -53,25 +54,55 @@ pub fn execute(
     peer_checkouts: &dyn PeerCheckouts,
     announce: impl FnOnce(&BranchName, CommitCount),
 ) -> anyhow::Result<PeerFastForward> {
-    let FastForwardFromPeer { checkout, peer } = *request;
-    let GitHead::Branch(branch) = git.current_branch(checkout)? else {
+    let FastForwardFromPeer {
+        checkout,
+        peer,
+        listed,
+    } = *request;
+    let head = git.head_state(checkout)?;
+    let GitHeadState::Commit {
+        head: GitHead::Branch(branch),
+        id,
+    } = &head
+    else {
         return Ok(PeerFastForward::NotOnBranch);
     };
-    let sync = PeerSync::decide(
-        read_divergence(git, checkout, peer, &branch),
-        read_changes(git, checkout),
-    );
+    let Some(tip) = listed.branches.get(branch) else {
+        return Ok(PeerFastForward::Left(PeerSync::Idle));
+    };
+    if *tip == GitObjectId::from(id) {
+        return Ok(PeerFastForward::Left(PeerSync::Idle));
+    }
+    let tracking = GitRevision::remote_branch(peer, branch);
+    let fetched = git.resolve_commit_id(checkout, &tracking)?;
+    if *tip != GitObjectId::from(&fetched) {
+        return Ok(PeerFastForward::Left(PeerSync::Idle));
+    }
+    let target = GitRevision::from(&fetched);
+    let range = GitRange::three_dot(&target, &GitRevision::from(id));
+    let divergence = git
+        .ahead_behind(checkout, &range)?
+        .map_or(RemoteDivergence::Unavailable, RemoteDivergence::Counted);
+    let sync = PeerSync::decide(divergence, read_changes(git, checkout));
     let PeerSync::FastForward { behind } = sync else {
         return Ok(PeerFastForward::Left(sync));
     };
-    announce(&branch, behind);
-    peer_checkouts
+    announce(branch, behind);
+    let copy = peer_checkouts
         .copy_lfs_objects(peer, checkout)
         .map_err(|error| error.context("copying the peer's Git LFS objects"))?;
-    let tracking = GitRevision::remote_tracking(peer, &branch);
+    if matches!(copy, LfsCopy::Copied) && read_changes(git, checkout) != StatusChanges::Clean {
+        return Ok(PeerFastForward::Left(PeerSync::HeldByChanges { behind }));
+    }
+    if git.head_state(checkout)? != head || git.resolve_commit_id(checkout, &tracking)? != fetched {
+        return Ok(PeerFastForward::Left(PeerSync::Idle));
+    }
     Ok(
-        match git.fast_forward_unattended(checkout, &tracking, FAST_FORWARD_TIMEOUT)? {
-            GitEffect::Applied(_) => PeerFastForward::FastForwarded { branch, behind },
+        match git.fast_forward_unattended(checkout, &target, FAST_FORWARD_TIMEOUT)? {
+            GitEffect::Applied(_) => PeerFastForward::FastForwarded {
+                branch: branch.clone(),
+                behind,
+            },
             GitEffect::Rejected(detail) => PeerFastForward::Refused(detail),
         },
     )
@@ -91,13 +122,13 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use gtl_models::{git::RemoteUrl, projects::branches::CheckoutRefs};
+    use gtl_models::git::RemoteUrl;
 
     use super::*;
     use crate::{
-        ports::{LfsCopy, PeerProbeError},
+        ports::PeerProbeError,
         projects::fast_forward_from_peer,
-        utils::{ScriptedGitClient, branch_name, remote_name, repository_root},
+        utils::{ScriptedGitClient, branch_name, commit_id_fixture, remote_name, repository_root},
     };
 
     #[derive(Default)]
@@ -131,6 +162,13 @@ mod tests {
             &FastForwardFromPeer {
                 checkout: &repository_root("/home/u/repo"),
                 peer: &remote_name("tower"),
+                listed: &CheckoutRefs {
+                    branches: BTreeMap::from([(
+                        branch_name("main"),
+                        GitObjectId::from(&commit_id_fixture("bbb")),
+                    )]),
+                    ..CheckoutRefs::default()
+                },
             },
             git,
             copies,
@@ -139,15 +177,32 @@ mod tests {
         .unwrap()
     }
 
+    fn clean_checkout(merge: crate::utils::GitResponse) -> ScriptedGitClient {
+        let mut results = ["main", "aaa", "bbb", "2\t0", "", "", "main", "aaa", "bbb"]
+            .map(ScriptedGitClient::applied)
+            .to_vec();
+        results.push(merge);
+        ScriptedGitClient::new(results)
+    }
+
+    #[test]
+    fn a_fetched_commit_different_from_the_probe_waits_for_another_round() {
+        let git = ScriptedGitClient::new(
+            ["main", "aaa", "ccc"]
+                .map(ScriptedGitClient::applied)
+                .to_vec(),
+        );
+        let copies = RecordedCopies::default();
+        assert_eq!(
+            fast_forward(&git, &copies),
+            PeerFastForward::Left(PeerSync::Idle)
+        );
+        assert!(copies.0.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn a_clean_checkout_behind_its_peer_copies_lfs_objects_then_fast_forwards() {
-        let git = ScriptedGitClient::new(vec![
-            ScriptedGitClient::applied("main"),
-            ScriptedGitClient::applied(""),
-            ScriptedGitClient::applied("2\t0"),
-            ScriptedGitClient::applied(""),
-            ScriptedGitClient::applied("Fast-forward"),
-        ]);
+        let git = clean_checkout(ScriptedGitClient::applied("Fast-forward"));
         let copies = RecordedCopies::default();
         assert_eq!(
             fast_forward(&git, &copies),
@@ -163,7 +218,8 @@ mod tests {
     fn a_dirty_checkout_behind_its_peer_is_held_without_copying_or_merging() {
         let git = ScriptedGitClient::new(vec![
             ScriptedGitClient::applied("main"),
-            ScriptedGitClient::applied(""),
+            ScriptedGitClient::applied("aaa"),
+            ScriptedGitClient::applied("bbb"),
             ScriptedGitClient::applied("2\t0"),
             ScriptedGitClient::applied("?? notes.txt"),
         ]);
@@ -179,13 +235,9 @@ mod tests {
 
     #[test]
     fn a_refused_merge_reports_git_s_reason() {
-        let git = ScriptedGitClient::new(vec![
-            ScriptedGitClient::applied("main"),
-            ScriptedGitClient::applied(""),
-            ScriptedGitClient::applied("1\t0"),
-            ScriptedGitClient::applied(""),
-            ScriptedGitClient::rejected("fatal: Not possible to fast-forward, aborting."),
-        ]);
+        let git = clean_checkout(ScriptedGitClient::rejected(
+            "fatal: Not possible to fast-forward, aborting.",
+        ));
         assert_eq!(
             fast_forward(&git, &RecordedCopies::default()),
             PeerFastForward::Refused("fatal: Not possible to fast-forward, aborting.".to_owned())
@@ -194,10 +246,49 @@ mod tests {
 
     #[test]
     fn a_detached_head_has_nothing_to_sync() {
-        let git = ScriptedGitClient::new(vec![ScriptedGitClient::applied("HEAD")]);
+        let git = ScriptedGitClient::new(vec![
+            ScriptedGitClient::applied("HEAD"),
+            ScriptedGitClient::applied("aaa"),
+        ]);
         assert_eq!(
             fast_forward(&git, &RecordedCopies::default()),
             PeerFastForward::NotOnBranch
         );
+    }
+
+    #[test]
+    fn a_branch_switch_or_edit_during_lfs_copy_stops_the_merge() {
+        for (changes, branch, expected) in [
+            ("", "topic", PeerSync::Idle),
+            (
+                "?? draft",
+                "main",
+                PeerSync::HeldByChanges {
+                    behind: CommitCount::new(1),
+                },
+            ),
+        ] {
+            let git = ScriptedGitClient::new(
+                [
+                    "main",
+                    "aaa",
+                    "bbb",
+                    "1\t0",
+                    "",
+                    changes,
+                    branch,
+                    "aaa",
+                    "bbb",
+                    "Fast-forward",
+                ]
+                .into_iter()
+                .map(ScriptedGitClient::applied)
+                .collect(),
+            );
+            assert_eq!(
+                fast_forward(&git, &RecordedCopies::default()),
+                PeerFastForward::Left(expected)
+            );
+        }
     }
 }

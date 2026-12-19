@@ -312,7 +312,7 @@ async fn a_fetch_round_converges_box_remotes_and_fast_forwards_only_clean_checko
     let tower_root = directory.path().join("tower");
     let gus_root = directory.path().join("gus");
     let (clean, clean_on_tower) = checkout_behind_tower(&projects, &tower_root, "clean");
-    let (dirty, _) = checkout_behind_tower(&projects, &tower_root, "dirty");
+    let (dirty, dirty_on_tower) = checkout_behind_tower(&projects, &tower_root, "dirty");
     dirty.write("draft.txt", "unsaved\n");
     let dirty_head = dirty.git(&["rev-parse", "HEAD"]);
     let (diverged, _) = checkout_behind_tower(&projects, &tower_root, "diverged");
@@ -467,6 +467,51 @@ async fn a_fetch_round_converges_box_remotes_and_fast_forwards_only_clean_checko
             .collect();
     }
     drop(stream);
+
+    dirty_on_tower.git(&["branch", "-m", "replacement"]);
+    std::fs::remove_file(dirty.path().join("draft.txt"))?;
+    server.run_fetch_round().await;
+    assert_eq!(
+        dirty.git(&["rev-parse", "HEAD"]),
+        dirty_head,
+        "a cached tip cannot stand in for a deleted peer branch"
+    );
+
+    dirty_on_tower.git(&["branch", "-m", "main"]);
+    dirty_on_tower.git(&["branch", "another"]);
+    dirty.git(&[
+        "config",
+        "--add",
+        "remote.tower.fetch",
+        "refs/heads/missing:refs/remotes/tower/missing",
+    ]);
+    server.run_fetch_round().await;
+    assert_eq!(
+        dirty.git(&["rev-parse", "HEAD"]),
+        dirty_head,
+        "a failed fetch holds the checkout even with a matching cached tip"
+    );
+    dirty.git(&["config", "--unset", "remote.tower.fetch", "missing"]);
+
+    dirty.git(&["branch", "tower/main"]);
+    server.run_fetch_round().await;
+    assert_eq!(
+        dirty.git(&["rev-parse", "HEAD"]),
+        dirty_on_tower.git(&["rev-parse", "HEAD"]),
+        "a local branch cannot shadow the peer's branch"
+    );
+
+    dirty.write(".git/info/exclude", "settings.local\n");
+    dirty.write("settings.local", "private");
+    dirty_on_tower.write("settings.local", "shared");
+    dirty_on_tower.commit_all("start tracking settings");
+    let previous = dirty.git(&["rev-parse", "HEAD"]);
+    server.run_fetch_round().await;
+    assert_eq!(dirty.git(&["rev-parse", "HEAD"]), previous);
+    assert_eq!(
+        std::fs::read_to_string(dirty.path().join("settings.local"))?,
+        "private"
+    );
     server.stop().await?;
     Ok(())
 }

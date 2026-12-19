@@ -31,7 +31,6 @@ use gtl_application::{
     },
     repositories::get_worktree_statuses::GetWorktreeStatuses,
 };
-use gtl_infra::git_client::HybridGitClient;
 use gtl_models::{
     failure::ProjectFailure,
     git::RemoteName,
@@ -48,10 +47,7 @@ use gtl_models::{
 use gtl_wire::viewer::projects::{ViewerProject, ViewerProjectStatusUpdate};
 use tokio::sync::{Notify, mpsc, watch};
 
-use crate::{
-    box_sync::{PeerCopy, SharedCheckout},
-    state::AppState,
-};
+use crate::state::AppState;
 
 /// How often the fetcher runs a round, which converges and fast-forwards the checkouts the boxes
 /// share.
@@ -558,65 +554,37 @@ async fn fetch_round(state: &AppState, origin: RoundOrigin) {
             .unwrap_or(state.project_branches.box_sync_default)
     });
     let shared = crate::box_sync::shared_checkouts(state, enabled).await;
-    crate::box_sync::converge_remotes(state, &shared).await;
-    fetch_projects(state, projects, &shared, origin).await;
-    crate::box_sync::fast_forward(state, &shared).await;
-}
-
-async fn fetch_projects(
-    state: &AppState,
-    projects: Vec<ViewerProject>,
-    shared: &[SharedCheckout],
-    origin: RoundOrigin,
-) {
-    let peer_copies = crate::box_sync::peer_copies(shared);
     stream::iter(projects)
         .map(|project| {
-            let git = state.git;
-            let peers = peer_copies.get(&project.path).cloned().unwrap_or_default();
-            tokio::task::spawn_blocking(move || fetch_project(git, &project, &peers, origin))
+            let state = state.clone();
+            let peers = shared.get(&project.path).cloned().unwrap_or_default();
+            tokio::task::spawn_blocking(move || {
+                if !state.git.repo_present(&project.path) {
+                    return;
+                }
+                crate::box_sync::sync_checkout(&state, &project, &peers);
+                if origin == RoundOrigin::Fetch {
+                    fetch_remote(&state, &project, &RemoteName::origin());
+                }
+            })
         })
         .buffer_unordered(FETCHES_CONCURRENT_MAX)
-        .for_each(|_| async {})
+        .for_each(|joined| async move {
+            if let Err(error) = joined {
+                tracing::warn!(error = ?error, "a project fetch worker stopped");
+            }
+        })
         .await;
 }
 
-/// Fetches the project's `origin` unless `origin` skips it, and each of `peers`, the copies of
-/// its checkout the round's probe found, whose fetch [`branches::peer_fetch_is_due`].
-fn fetch_project(
-    git: HybridGitClient,
-    project: &ViewerProject,
-    peers: &[PeerCopy],
-    origin: RoundOrigin,
-) {
-    if !git.repo_present(&project.path) {
-        return;
-    }
-    let remotes = (origin == RoundOrigin::Fetch)
-        .then(RemoteName::origin)
-        .into_iter()
-        .chain(
-            peers
-                .iter()
-                .filter(|copy| {
-                    branches::peer_fetch_is_due(&git, &project.path, &copy.peer, copy.refs.as_ref())
-                })
-                .map(|copy| copy.peer.clone()),
-        )
-        .collect::<Vec<_>>();
-    let failures = branches::fetch_remotes(&git, &project.path, &remotes)
-        .into_iter()
-        .filter_map(|(remote, fetched)| match fetched {
-            RemoteFetch::Failed(detail) => Some((remote, detail)),
-            RemoteFetch::Fetched => None,
-        });
-    for (remote, detail) in failures {
-        tracing::debug!(
-            project = %project.id,
-            %remote,
-            detail,
-            "fetching a compared remote failed"
-        );
+pub(crate) fn fetch_remote(state: &AppState, project: &ViewerProject, remote: &RemoteName) -> bool {
+    match branches::fetch_remote(&state.git, &project.path, remote) {
+        Some(RemoteFetch::Fetched) => true,
+        Some(RemoteFetch::Failed(detail)) => {
+            tracing::debug!(project = %project.id, %remote, detail, "fetching a compared remote failed");
+            false
+        }
+        None => false,
     }
 }
 

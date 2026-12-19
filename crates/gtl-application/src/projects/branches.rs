@@ -81,13 +81,13 @@ pub fn read_checkout_head(
     }
 }
 
-pub(crate) fn read_divergence(
+fn read_divergence(
     git: &impl GitClient,
     path: &RepositoryRoot,
     remote: &RemoteName,
     branch: &BranchName,
 ) -> RemoteDivergence {
-    let tracking = GitRevision::remote_tracking(remote, branch);
+    let tracking = GitRevision::remote_branch(remote, branch);
     match git.revision_exists(path, &tracking) {
         Ok(false) => return RemoteDivergence::Missing,
         Ok(true) => {}
@@ -125,24 +125,25 @@ pub enum RemoteFetch {
     Failed(String),
 }
 
-/// Fetches each of `remotes` the repository at `path` configures, without prompting, each
-/// bounded by [`REMOTE_FETCH_TIMEOUT`].
-pub fn fetch_remotes(
+/// Fetches a configured remote without prompting. An absent remote has no fetch result.
+#[must_use]
+pub fn fetch_remote(
     git: &impl GitClient,
     path: &RepositoryRoot,
-    remotes: &[RemoteName],
-) -> Vec<(RemoteName, RemoteFetch)> {
-    configured_remotes(git, path, remotes)
-        .into_iter()
-        .map(|remote| {
-            let fetched = match git.fetch_unattended(path, &remote, REMOTE_FETCH_TIMEOUT) {
-                Ok(GitEffect::Applied(())) => RemoteFetch::Fetched,
-                Ok(GitEffect::Rejected(detail)) => RemoteFetch::Failed(detail),
-                Err(error) => RemoteFetch::Failed(format!("{error:#}")),
-            };
-            (remote, fetched)
-        })
-        .collect()
+    remote: &RemoteName,
+) -> Option<RemoteFetch> {
+    match git.remote_url(path, remote) {
+        Ok(None) => return None,
+        Err(error) => return Some(RemoteFetch::Failed(format!("{error:#}"))),
+        Ok(Some(_)) => {}
+    }
+    Some(
+        match git.fetch_unattended(path, remote, REMOTE_FETCH_TIMEOUT) {
+            Ok(GitEffect::Applied(())) => RemoteFetch::Fetched,
+            Ok(GitEffect::Rejected(detail)) => RemoteFetch::Failed(detail),
+            Err(error) => RemoteFetch::Failed(format!("{error:#}")),
+        },
+    )
 }
 
 #[cfg(test)]
