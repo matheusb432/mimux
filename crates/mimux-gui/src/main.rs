@@ -572,7 +572,8 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::FAILURE
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 mod tests {
     use clap::Parser as _;
 
