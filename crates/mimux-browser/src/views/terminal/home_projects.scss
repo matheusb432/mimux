@@ -5,10 +5,13 @@
     display: flex;
     min-height: var(--spacing-touch-target);
     align-items: center;
-    justify-content: space-between;
     gap: ui.space(3);
     padding-inline: ui.space(3);
     color: var(--faint);
     @include ui.type(caption);
+
+    > :first-child {
+      margin-inline-end: auto;
+    }
   }
 }
