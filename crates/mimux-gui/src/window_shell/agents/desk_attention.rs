@@ -75,37 +75,7 @@ pub struct DeskAttentionEntry {
 
 impl DeskAttentionEntry {
     fn from_row(agent: super::AgentRowView, since: AgentTime, project: ProjectAppearance) -> Self {
-        let (kind, detail, answers, answer_typed) = match agent.ask {
-            Some(ask) => {
-                let kind = if agent.state == AgentState::Errored {
-                    DeskAttentionKind::Failed
-                } else if ask.detail_is_command {
-                    DeskAttentionKind::Permission
-                } else {
-                    DeskAttentionKind::Question
-                };
-                (kind, ask.detail, ask.answers, ask.answer_typed)
-            }
-            None => {
-                let mut lines = Vec::new();
-                for question in agent.questions {
-                    lines.push(question.text);
-                    lines.extend(
-                        question
-                            .options
-                            .into_iter()
-                            .map(|option| format!("• {option}")),
-                    );
-                }
-                (
-                    DeskAttentionKind::Review,
-                    lines.join("\n"),
-                    Vec::new(),
-                    false,
-                )
-            }
-        };
-        Self {
+        let entry = |kind, detail, answers, answer_typed| Self {
             id: DeskAttentionId::from_key(&agent.key),
             revision: agent.revision,
             project,
@@ -117,7 +87,33 @@ impl DeskAttentionEntry {
             since,
             answers,
             answer_typed,
+        };
+        if let Some(ask) = agent.ask {
+            let kind = if agent.state == AgentState::Errored {
+                DeskAttentionKind::Failed
+            } else if ask.detail_is_command {
+                DeskAttentionKind::Permission
+            } else {
+                DeskAttentionKind::Question
+            };
+            return entry(kind, ask.detail, ask.answers, ask.answer_typed);
         }
+        let mut lines = Vec::new();
+        for question in agent.questions {
+            lines.push(question.text);
+            lines.extend(
+                question
+                    .options
+                    .into_iter()
+                    .map(|option| format!("• {option}")),
+            );
+        }
+        entry(
+            DeskAttentionKind::Review,
+            lines.join("\n"),
+            Vec::new(),
+            false,
+        )
     }
 }
 
