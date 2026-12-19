@@ -1007,7 +1007,7 @@ async function attentionChecks(record, quakeWindow) {
   );
 
   await record(
-    "the top bar counts waiting agents, tinted, and its menu opens one in the session window and, on a secondary click, in the quake",
+    "the top bar opens the first waiting session on primary click and offers the menu on secondary click",
     async () => {
       await setAgents([]);
       await sleep(300);
@@ -1023,18 +1023,29 @@ async function attentionChecks(record, quakeWindow) {
         "tinted amber while an agent waits",
       );
       await shoot("attention-indicator");
-      indicator().menu.open();
+      const beforeClick = sessionWindowOpens().length;
+      await click(indicator(), Clutter.BUTTON_PRIMARY);
+      expect(!indicator().menu.isOpen, "a primary click skips the menu");
+      expectOpens(
+        await openAfter("the indicator to open the first session", beforeClick),
+        "atlas",
+        "--host",
+        "gus",
+      );
+      await waitFor("the first session to take focus", sessionWindowFocused);
+
+      await click(indicator(), Clutter.BUTTON_SECONDARY);
+      await waitFor("the indicator menu", () => indicator().menu.isOpen);
       await sleep(500);
       await shoot("attention-menu");
       const items = indicator().menu._getMenuItems();
       expect(items.length === 4, `a header and three rows: ${items.length}`);
       const opened = sessionWindowOpens().length;
-      await click(items[1], Clutter.BUTTON_PRIMARY);
+      expect(opened === beforeClick + 1, "the indicator opened one session");
+      await click(items[2], Clutter.BUTTON_PRIMARY);
       expectOpens(
-        await openAfter("the session window asked for atlas", opened),
-        "atlas",
-        "--host",
-        "gus",
+        await openAfter("the session window asked for quill", opened),
+        "quill",
       );
       await waitFor("the session window to take focus", sessionWindowFocused);
       expect(await hidden(), "a click on a row leaves the quake hidden");

@@ -6,6 +6,7 @@ import {
   EMPTY_ATTENTION,
   EntryTarget,
   entryTarget,
+  indicatorClick,
   indicatorView,
   menuRows,
   notificationContent,
@@ -93,6 +94,15 @@ test("the indicator counts the entries, tinted by the mark, and hides when none"
   expect(
     indicatorView({ attention: EMPTY_ATTENTION, alwaysVisible: true }).visible,
   ).toBe(true);
+});
+
+test("the indicator opens the first entry on left click and the menu on right click", () => {
+  const two = attention(entry("z"), entry("a"));
+  expect(indicatorClick(two, 1)).toEqual({ open: two.entries[0] });
+  expect(indicatorClick(two, 3)).toEqual({ toggleMenu: true });
+  expect(indicatorClick(two, 2)).toEqual({});
+  expect(indicatorClick(EMPTY_ATTENTION, 1)).toEqual({});
+  expect(indicatorClick(EMPTY_ATTENTION, 3)).toEqual({ toggleMenu: true });
 });
 
 test("menu rows and notifications name the session, host, and what it asks", () => {

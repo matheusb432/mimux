@@ -1,7 +1,6 @@
 // The agents that need the owner, as the default quake's `Attention` lists them, on GNOME's
 // desktop: a count in the top bar with a menu of the waiting sessions, a notification per wait
-// with its answers. Decisions come from `policy/attention.js`; nothing here raises a window or takes focus unless the owner
-// picks an entry, clicks a notification, or chooses its Open.
+// with its answers. Decisions come from `policy/attention.js`.
 
 import Clutter from "gi://Clutter";
 import Gio from "gi://Gio";
@@ -19,6 +18,7 @@ import {
   EMPTY_ATTENTION,
   EntryTarget,
   entryTarget,
+  indicatorClick,
   indicatorView,
   menuRows,
   notificationContent,
@@ -178,6 +178,26 @@ export class AttentionPresenter {
     box.add_child(this.#dot);
     box.add_child(this.#count);
     button.add_child(box);
+    // GNOME 51's PanelMenu gesture runs before captured events. Older shells
+    // toggle the menu in the button's event handler.
+    button._clickGesture?.set_enabled(false);
+    button.connect("captured-event", (_button, event) => {
+      if (event.type() === Clutter.EventType.TOUCH_BEGIN) {
+        button.menu.toggle();
+        return Clutter.EVENT_STOP;
+      }
+      if (event.type() !== Clutter.EventType.BUTTON_PRESS) {
+        return Clutter.EVENT_PROPAGATE;
+      }
+      const action = indicatorClick(this.#attention, event.get_button());
+      if (action.toggleMenu) {
+        button.menu.toggle();
+      } else if (action.open) {
+        button.menu.close();
+        this.#openInSessionWindow(action.open);
+      }
+      return Clutter.EVENT_STOP;
+    });
     Main.panel.addToStatusArea(`${uuid}-attention`, button);
     this.#button = button;
   }

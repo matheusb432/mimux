@@ -30,8 +30,9 @@ export const EntryTarget = Object.freeze({
   QUAKE: "quake",
 });
 
-/** The pointer button that shows an entry in the quake instead, as Clutter numbers it. */
-const QUAKE_BUTTON = 3;
+/** Pointer buttons as Clutter numbers them. */
+const PRIMARY_BUTTON = 1;
+const SECONDARY_BUTTON = 3;
 
 /** The answers a notification offers as buttons, besides Open. */
 const NOTIFIED_ANSWERS = ["allow-once", "deny", "retry"];
@@ -106,6 +107,14 @@ export function indicatorView({ attention, alwaysVisible }) {
     count,
     mark: count > 0 ? attention.mark : AttentionMark.NONE,
   };
+}
+
+export function indicatorClick(attention, button) {
+  if (button === SECONDARY_BUTTON) {
+    return { toggleMenu: true };
+  }
+  const [first] = attention.entries;
+  return button === PRIMARY_BUTTON && first ? { open: first } : {};
 }
 
 /** Where an entry's session runs, as its menu row and notification name it. */
@@ -215,7 +224,7 @@ export function planNotifications({ attention, notified, seen }) {
  * any other click, or a key with `button` null, the session window.
  */
 export function entryTarget(button) {
-  return button === QUAKE_BUTTON
+  return button === SECONDARY_BUTTON
     ? EntryTarget.QUAKE
     : EntryTarget.SESSION_WINDOW;
 }
