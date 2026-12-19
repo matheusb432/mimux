@@ -133,23 +133,11 @@ fn ProjectHeading(
     };
     let i18n = use_i18n();
     let row = NodeRef::<html::Div>::new();
-    let active = use_heading_swipe(row, pending, on_remove);
-    let offset = Memo::new(move |_| active.get().map_or(0.0, |gesture| gesture.offset));
-    let armed = Memo::new(move |_| active.get().is_some_and(ProjectGesture::armed));
+    let surface = NodeRef::<html::Div>::new();
+    use_heading_swipe(row, surface, pending, on_remove);
     view! {
-        <div
-            node_ref=row
-            class="details-project-swipe"
-            data-swiping=move || (offset.get() < 0.0).then_some("true")
-            data-armed=move || armed.get().then_some("true")
-        >
-            <div
-                class="details-project-surface"
-                style:transform=move || {
-                    let x = offset.get();
-                    (x < 0.0).then(|| format!("translateX({x}px)"))
-                }
-            >
+        <div node_ref=row class="details-project-swipe">
+            <div node_ref=surface class="details-project-surface">
                 <div class="details-project-action" aria-hidden="true">
                     <LucideIcon icon=icondata::LuTrash2 />
                     {move || t_string!(i18n, profile_projects.remove)}
@@ -177,20 +165,21 @@ fn ProjectHeading(
 
 fn use_heading_swipe(
     row: NodeRef<html::Div>,
+    surface: NodeRef<html::Div>,
     pending: Signal<bool>,
     on_remove: Callback<()>,
-) -> ReadSignal<Option<ProjectGesture>> {
+) {
     let haptics = use_haptic_feedback();
-    let (active, set_active) = signal(None::<ProjectGesture>);
+    let active = StoredValue::new(None::<ProjectGesture>);
     let current = move |event: &web_sys::PointerEvent| {
         active
-            .get_untracked()
+            .get_value()
             .filter(|gesture| gesture.pointer_id == event.pointer_id())
     };
     let _ = use_event_listener(row, ev::pointerdown, move |event| {
         if event.button() != 0
             || !event.is_primary()
-            || active.get_untracked().is_some()
+            || active.get_value().is_some()
             || pending.get_untracked()
         {
             return;
@@ -199,7 +188,7 @@ fn use_heading_swipe(
             return;
         };
         let bounds = element.get_bounding_client_rect();
-        set_active.set(Some(ProjectGesture::new(
+        active.set_value(Some(ProjectGesture::new(
             event.pointer_id(),
             (f64::from(event.client_x()), f64::from(event.client_y())),
             (bounds.width(), bounds.height()),
@@ -213,33 +202,60 @@ fn use_heading_swipe(
         if gesture.motion == Motion::Scroll {
             return;
         }
-        let pressed = gesture.motion == Motion::Press;
-        if gesture.move_to(f64::from(event.client_x()), f64::from(event.client_y())) {
-            haptics.tap();
-        }
+        let previous = gesture;
+        let crossed = gesture.move_to(f64::from(event.client_x()), f64::from(event.client_y()));
+        active.set_value(Some(gesture));
         // A drag ends on the parent so releasing cannot click either button.
         // Native vertical scrolling can still cancel the pointer.
-        if pressed
+        if previous.motion == Motion::Press
             && gesture.motion != Motion::Press
             && let Some(element) = row.get_untracked()
         {
             let _ = element.set_pointer_capture(event.pointer_id());
         }
-        set_active.set(Some(gesture));
-    });
-    let _ = use_event_listener(row, ev::pointerup, move |event| {
-        let Some(gesture) = current(&event) else {
+        if gesture.motion != Motion::Swipe
+            || (gesture.offset - previous.offset).abs() < f64::EPSILON
+        {
+            return;
+        }
+        let Some(surface) = surface.get_untracked() else {
             return;
         };
-        set_active.set(None);
-        if gesture.release() == Release::Commit && !pending.get_untracked() {
+        if previous.offset >= 0.0 {
+            let _ = surface.set_attribute("data-swiping", "");
+        }
+        // A drag owns this transform until release. Keep the per-sample write out of
+        // the reactive graph and avoid waiting for another animation frame.
+        let _ = web_sys::HtmlElement::style(&surface).set_property(
+            "transform",
+            &format!("translate3d({}px,0,0)", gesture.offset),
+        );
+        if gesture.armed() != previous.armed() {
+            let _ = surface.toggle_attribute_with_force("data-armed", gesture.armed());
+        }
+        if crossed {
+            haptics.tap();
+        }
+    });
+    let finish = move |event: &web_sys::PointerEvent| {
+        let gesture = current(event)?;
+        active.set_value(None);
+        if gesture.motion == Motion::Swipe
+            && let Some(surface) = surface.get_untracked()
+        {
+            let _ = surface.remove_attribute("data-swiping");
+            let _ = surface.remove_attribute("data-armed");
+            let _ = web_sys::HtmlElement::style(&surface).remove_property("transform");
+        }
+        Some(gesture.release())
+    };
+    let _ = use_event_listener(row, ev::pointerup, move |event| {
+        if finish(&event) == Some(Release::Commit) && !pending.get_untracked() {
             on_remove.run(());
         }
     });
     let cancel = move |event: web_sys::PointerEvent| {
-        if current(&event).is_some() {
-            set_active.set(None);
-        }
+        finish(&event);
     };
     let _ = use_event_listener(row, ev::pointercancel, cancel);
     let _ = use_event_listener(row, ev::pointerleave, cancel);
@@ -248,7 +264,6 @@ fn use_heading_swipe(
             cancel(event);
         }
     });
-    active
 }
 
 /// Stands for `count` idle projects while the profile's projects load, with their rows' geometry.

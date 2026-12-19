@@ -34,22 +34,8 @@
     -webkit-user-select: none;
     -webkit-touch-callout: none;
 
-    &[data-swiping] .details-project-surface {
+    &:active .details-project-surface {
       will-change: transform;
-      background-color: var(--surface);
-      box-shadow: 6px 0 18px rgb(0 0 0 / 30%);
-    }
-
-    &[data-armed] .details-project-action {
-      opacity: 100%;
-    }
-
-    &:not([data-swiping]) {
-      @include ui.motion {
-        .details-project-surface {
-          @include ui.transition(transform, 150ms, var(--ease-out));
-        }
-      }
     }
   }
 
@@ -82,6 +68,21 @@
     position: relative;
     border-radius: var(--radius-xl);
     --remove-size: #{ui.space(7)};
+
+    &[data-swiping] {
+      will-change: transform;
+      background-color: var(--surface);
+    }
+
+    &[data-armed] .details-project-action {
+      opacity: 100%;
+    }
+
+    &:not([data-swiping]) {
+      @include ui.motion {
+        @include ui.transition(transform, 120ms, var(--ease-out));
+      }
+    }
 
     @media (any-hover: hover) {
       .ui-chevron {

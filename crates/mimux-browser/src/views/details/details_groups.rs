@@ -172,8 +172,8 @@ pub(crate) struct DetailsProjectGroup {
 }
 
 impl DetailsProjectGroup {
-    pub(crate) fn key(&self) -> DetailsGroupKey {
-        self.project.as_ref().map(|project| project.id().clone())
+    pub(crate) fn key(&self) -> Option<&ProjectId> {
+        self.project.as_ref().map(Project::id)
     }
 
     /// How many entries need the user.
@@ -519,7 +519,7 @@ mod tests {
             .iter()
             .map(|group| {
                 (
-                    group.key().map(|id| id.to_string()),
+                    group.key().map(ToString::to_string),
                     group
                         .entries
                         .iter()

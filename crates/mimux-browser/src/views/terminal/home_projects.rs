@@ -205,26 +205,22 @@ fn use_details_groups(
 ) -> (Memo<Vec<DetailsProjectGroup>>, Memo<DetailsScreenState>) {
     let members = expect_context::<HomeMembership>().members();
     let projects = use_list_projects();
-    let home = Memo::new(move |_| {
-        let members = members.get()?;
-        projects.with(|projects| {
-            let catalog = projects.as_ref()?.as_ref().ok()?;
-            Some((catalog.clone(), members))
-        })
-    });
     let groups = Memo::new(move |_| {
-        let home = home.read();
+        let catalog = projects.read();
+        let members = members.read();
+        let (Some(Ok(catalog)), Some(members)) = (&*catalog, &*members) else {
+            return Vec::new();
+        };
         let apps = apps_feed.read();
         let apps = match apps_source(&apps) {
             DetailsSource::Known(feeds) => feeds,
             DetailsSource::Loading | DetailsSource::Unavailable => &[],
         };
-        home.as_ref().map_or_else(Vec::new, |(catalog, members)| {
-            details_groups(catalog, members, &threads.read(), apps)
-        })
+        details_groups(catalog, members, &threads.read(), apps)
     });
     let screen_state = Memo::new(move |_| {
-        if home.with(Option::is_none) {
+        if members.with(Option::is_none) || !projects.with(|catalog| matches!(catalog, Some(Ok(_))))
+        {
             return DetailsScreenState::Empty;
         }
         let agents = agents_feed.read();
@@ -269,7 +265,7 @@ fn use_details_blocks(
         groups
             .read()
             .iter()
-            .map(DetailsProjectGroup::key)
+            .map(|group| group.key().cloned())
             .collect::<Vec<_>>()
     });
     let answering = RwSignal::new(HashSet::new());
@@ -305,9 +301,12 @@ fn DetailsGroupBlock(
     let group = Memo::new({
         let key = key.clone();
         move |_| {
-            blocks
-                .groups
-                .with(|groups| groups.iter().find(|group| group.key() == key).cloned())
+            blocks.groups.with(|groups| {
+                groups
+                    .iter()
+                    .find(|group| group.key() == key.as_ref())
+                    .cloned()
+            })
         }
     });
     let summary = Signal::derive(move || {

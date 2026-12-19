@@ -2,7 +2,7 @@
 
 use std::{convert::Infallible, fs, path::Path, time::Duration};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use axum::{
     Router,
     response::sse::{Event, KeepAlive, Sse},
@@ -126,12 +126,21 @@ async fn journey(server: &ServerProcess, session: &Session, artifacts: &Path) ->
     }
 
     let idle = heading(page, "project-02");
+    let resting_x = idle
+        .bounding_box()
+        .await?
+        .context("missing idle heading")?
+        .x;
     swipe_left(session, &idle, 0.35).await?;
     profile_projects::settle(page).await?;
-    expect(idle.clone()).to_be_visible().await?;
-    expect(page.locator(".details-project-swipe[data-swiping]"))
-        .to_have_count(0)
-        .await?;
+    let returned = idle
+        .bounding_box()
+        .await?
+        .context("missing heading after short swipe")?;
+    ensure!(
+        (returned.x - resting_x).abs() <= 1.0,
+        "short swipe left the heading displaced"
+    );
     expect(button(page, "Remove project-02 from profile"))
         .to_be_enabled()
         .await?;
@@ -377,6 +386,15 @@ async fn swipe_left(session: &Session, target: &Locator, distance: f64) -> Resul
         )
         .await?;
     }
+    profile_projects::settle(&session.page).await?;
+    let dragged = target
+        .bounding_box()
+        .await?
+        .context("missing heading during swipe")?;
+    ensure!(
+        (bounds.x - dragged.x - (start.x - end.x)).abs() <= 2.0,
+        "heading did not follow the touch before release"
+    );
     cdp.send(
         "Input.dispatchTouchEvent",
         Some(json!({"type": "touchEnd", "touchPoints": []})),
