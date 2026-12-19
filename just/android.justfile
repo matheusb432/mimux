@@ -140,8 +140,8 @@ _require-toolchain:
 
 # Start, inspect or stop automatic updates over Tailscale on an Android 8.1 phone connected via USB.
 auto-update serial action="status":
-    @bash scripts/android-auto-update/manage.sh "$1" "$2"
+    @bash crates/mimux-android/auto-update/manage.sh "$1" "$2"
 
 # Exercise APK validation and a signed upgrade on the Android 8.1 emulator with an older release installed.
 auto-update-check serial apk:
-    @bash scripts/android-auto-update/manage.sh "$1" check "$(realpath "$2")"
+    @bash crates/mimux-android/auto-update/manage.sh "$1" check "$(realpath "$2")"
