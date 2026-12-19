@@ -169,6 +169,7 @@ leptos_i18n = { version = "=0.6.4", default-features = false, features = [
 nutype = "0.7"
 object = { version = "0.41.0", default-features = false, features = ["elf", "read_core", "std"] }
 num-traits = { version = "0.2.19", default-features = false }
+playwright-rs = { version = "=0.20.1", default-features = false, features = ["ring"] }
 prost = "0.14.4"
 prost-types = "0.14.4"
 pulldown-cmark = { version = "0.13.4", default-features = false }
@@ -192,7 +193,7 @@ sqlx = { version = "0.9.0", default-features = false, features = [
 tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
 thiserror = "2.0.19"
-tokio = "1"
+tokio = "1.53.3"
 tonic = { version = "0.14.6", default-features = false, features = ["codegen"] }
 tonic-health = "0.14.6"
 tonic-prost = "0.14.6"
@@ -213,7 +214,7 @@ wait-timeout = "0.2.1"
 url = "2.5.8"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-push-native = { version = "=0.5.0", default-features = false, features = ["vapid"] }
+web-push-native = { version = "=0.6.0", default-features = false, features = ["vapid"] }
 web-sys = "0.3"
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 zstd = { version = "0.13.3", default-features = false }

@@ -6,11 +6,11 @@ use anyhow::{Context as _, anyhow};
 use mimux_application::ports::{PushGateway, PushGatewayError};
 use mimux_models::{PushNotification, PushSubscription, PushVapidContact, PushVapidKeyPair};
 use web_push_native::{
-    Auth, WebPushBuilder,
+    WebPushBuilder,
     jwt_simple::algorithms::ES256KeyPair,
     p256::{
         PublicKey, SecretKey,
-        elliptic_curve::{rand_core::OsRng, sec1::ToEncodedPoint as _},
+        elliptic_curve::{Generate as _, sec1::ToSec1Point as _},
     },
 };
 
@@ -75,8 +75,8 @@ impl WebPushGateway {
 
 impl PushGateway for WebPushGateway {
     fn generate_vapid_key_pair(&self) -> Result<PushVapidKeyPair, PushGatewayError> {
-        let secret = SecretKey::random(&mut OsRng);
-        let public = secret.public_key().to_encoded_point(false);
+        let secret = SecretKey::generate();
+        let public = secret.public_key().to_sec1_point(false);
         PushVapidKeyPair::try_new(&secret.to_bytes(), public.as_bytes())
             .map_err(|error| PushGatewayError::Delivery(anyhow!(error)))
     }
@@ -149,15 +149,11 @@ fn build_request(
         .context("parsing the push endpoint")?;
     let ua_public = PublicKey::from_sec1_bytes(subscription.p256dh())
         .context("parsing the push subscription key")?;
-    let mut request = WebPushBuilder::new(
-        endpoint,
-        ua_public,
-        Auth::clone_from_slice(subscription.auth()),
-    )
-    .with_valid_duration(NOTIFICATION_TIME_TO_LIVE)
-    .with_vapid(&vapid, contact.as_ref())
-    .build(declarative_payload(subscription, notification))
-    .context("encrypting the push payload")?;
+    let mut request = WebPushBuilder::new(endpoint, ua_public, *subscription.auth())
+        .with_valid_duration(NOTIFICATION_TIME_TO_LIVE)
+        .with_vapid(&vapid, contact.as_ref())
+        .build(declarative_payload(subscription, notification))
+        .context("encrypting the push payload")?;
     request
         .headers_mut()
         .insert("Urgency", http::HeaderValue::from_static("high"));
@@ -215,10 +211,7 @@ mod tests {
         PushSubscription::try_new(
             PushSubscriptionEndpoint::try_new(endpoint.to_owned()).unwrap(),
             PushAppOrigin::try_new(app_origin.to_owned()).unwrap(),
-            device_secret
-                .public_key()
-                .to_encoded_point(false)
-                .as_bytes(),
+            device_secret.public_key().to_sec1_point(false).as_bytes(),
             &[9; 16],
         )
         .unwrap()
@@ -299,7 +292,7 @@ mod tests {
     fn generated_keys_sign_requests_that_the_subscriber_can_decrypt() {
         let gateway = WebPushGateway::new(None).unwrap();
         let key_pair = gateway.generate_vapid_key_pair().unwrap();
-        let device_secret = SecretKey::random(&mut OsRng);
+        let device_secret = SecretKey::generate();
         let subscription = subscription(ENDPOINT, APP_ORIGIN, &device_secret);
 
         let request = build_request(
@@ -314,12 +307,7 @@ mod tests {
         assert!(authorization.starts_with("vapid t="));
         assert_eq!(request.headers()["content-encoding"], "aes128gcm");
         assert_eq!(request.headers()["urgency"], "high");
-        let body = decrypt(
-            request.body().clone(),
-            &device_secret,
-            &Auth::clone_from_slice(&[9; 16]),
-        )
-        .unwrap();
+        let body = decrypt(request.body().clone(), &device_secret, &[9; 16]).unwrap();
         let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(payload["web_push"], 8030);
         assert_eq!(payload["notification"]["title"], "Mimux");
@@ -348,7 +336,7 @@ mod tests {
             let gateway =
                 WebPushGateway::with_http(reqwest::Client::builder().no_proxy(), contact).unwrap();
             let key_pair = gateway.generate_vapid_key_pair().unwrap();
-            let subscription = subscription(&endpoint, app_origin, &SecretKey::random(&mut OsRng));
+            let subscription = subscription(&endpoint, app_origin, &SecretKey::generate());
 
             gateway
                 .send(&key_pair, &subscription, &notification())
@@ -372,7 +360,7 @@ mod tests {
         let gateway =
             WebPushGateway::with_http(reqwest::Client::builder().no_proxy(), None).unwrap();
         let key_pair = gateway.generate_vapid_key_pair().unwrap();
-        let subscription = subscription(&endpoint, APP_ORIGIN, &SecretKey::random(&mut OsRng));
+        let subscription = subscription(&endpoint, APP_ORIGIN, &SecretKey::generate());
 
         let error = gateway
             .send(&key_pair, &subscription, &notification())
@@ -400,7 +388,7 @@ mod tests {
         let subscription = subscription(
             &format!("https://{}/device", push_service.local_addr().unwrap()),
             APP_ORIGIN,
-            &SecretKey::random(&mut OsRng),
+            &SecretKey::generate(),
         );
 
         let sent = gateway

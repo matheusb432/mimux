@@ -30,7 +30,7 @@ use tokio::{
     sync::{Semaphore, oneshot},
     time::MissedTickBehavior,
 };
-use wtransport::endpoint::IncomingSession;
+use wtransport::quinn;
 
 use super::{
     RelaySettings, RelayStatus, WallClock,
@@ -128,12 +128,12 @@ pub(super) async fn run(
                         tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
                     }
                 },
-                incoming = next_session(web_transport.as_ref()) => {
-                    if let Some(web_transport) = &web_transport {
+                Some(incoming) = next_session(web_transport.as_ref()) => {
+                    if let Some(web_transport) = &mut web_transport {
                         web_transport.take(incoming);
                     }
                 },
-                _ = certificate_checks.tick() => match &web_transport {
+                _ = certificate_checks.tick() => match &mut web_transport {
                     Some(web_transport) => web_transport.refresh_certificates(),
                     None => web_transport = bind_web_transport(listen, &shared, certificates.as_ref()),
                 },
@@ -198,7 +198,7 @@ fn bind_web_transport(
     }
 }
 
-async fn next_session(listener: Option<&WebTransportListener>) -> IncomingSession {
+async fn next_session(listener: Option<&WebTransportListener>) -> Option<quinn::Incoming> {
     match listener {
         Some(listener) => listener.next().await,
         None => std::future::pending().await,

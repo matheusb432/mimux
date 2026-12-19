@@ -3,6 +3,12 @@
 [The root instructions](../../AGENTS.md#verification) list the required checks and explain concurrent runs, test layout, and test boundaries.
 [Justfile](../../justfile) and its [modules](../../just) own recipes; discover them with `just --list` and `just --list <module>`.
 
+## Dependency checks
+
+`just check` runs `just check-dependencies` with the [pinned cargo-deny](../../mise.toml). It checks the locked workspace against RustSec advisories and applies the [license allowlist](../../deny.toml) outside the Android app. A separate pass rooted at [mimux-android](../../crates/mimux-android/Cargo.toml) uses the [app's allowlist](../../crates/mimux-android/deny.toml) for [Slint's royalty-free license](../../licenses/LICENSE-SLINT-ROYALTY-FREE). A shared dependency must pass both lists.
+
+Review local forks against their upstream revisions when updating them. Registry advisories can miss path dependencies, and the scan cannot assess local changes. Check the patch notes for [wtransport](../../vendor/wtransport/MIMUX-PATCH.md), [wtransport-proto](../../vendor/wtransport-proto/MIMUX-PATCH.md), [libghostty-vt](../../vendor/libghostty-vt/MIMUX-PATCH.md) and [libghostty-vt-sys](../../vendor/libghostty-vt-sys/MIMUX-PATCH.md). The [Ghostty source built with Zig](../../vendor/libghostty-vt-sys/ghostty-pin.env) is outside Cargo's dependency graph.
+
 ## Test targets
 
 `just test` runs Nextest, whose [configuration](../../.config/nextest.toml) starts integration targets first, since their tests start servers and wait on real timers, and ends a test that outlasts its slow timeout, so a hung test fails the run instead of stalling it.

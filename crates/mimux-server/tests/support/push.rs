@@ -65,12 +65,7 @@ impl FakePushService {
     ) -> serde_json::Value {
         let (authorization, body) = self.received.lock().unwrap()[index].clone();
         assert!(authorization.starts_with("vapid t="));
-        let decrypted = web_push_native::decrypt(
-            body,
-            device_secret,
-            &web_push_native::Auth::clone_from_slice(&[5; 16]),
-        )
-        .unwrap();
+        let decrypted = web_push_native::decrypt(body, device_secret, &[5; 16]).unwrap();
         serde_json::from_slice(&decrypted).unwrap()
     }
 }
@@ -88,8 +83,8 @@ pub async fn register_device(port: u16, push_port: u16) -> web_push_native::p256
         RegisterPushSubscriptionRequest,
         push_notification_service_client::PushNotificationServiceClient,
     };
-    use web_push_native::p256::elliptic_curve::{rand_core::OsRng, sec1::ToEncodedPoint as _};
-    let device_secret = web_push_native::p256::SecretKey::random(&mut OsRng);
+    use web_push_native::p256::elliptic_curve::{Generate as _, sec1::ToSec1Point as _};
+    let device_secret = web_push_native::p256::SecretKey::generate();
     let channel = super::connect(port).await;
     PushNotificationServiceClient::new(channel)
         .register_push_subscription(RegisterPushSubscriptionRequest {
@@ -97,7 +92,7 @@ pub async fn register_device(port: u16, push_port: u16) -> web_push_native::p256
             app_origin: "https://mimux.example".to_owned(),
             p256dh: device_secret
                 .public_key()
-                .to_encoded_point(false)
+                .to_sec1_point(false)
                 .as_bytes()
                 .to_vec(),
             auth: vec![5; 16],

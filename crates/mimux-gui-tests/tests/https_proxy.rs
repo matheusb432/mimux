@@ -129,12 +129,10 @@ fn proxy_tls() -> Result<(TlsAcceptor, rustls::ClientConfig)> {
     )?;
     let mut server = wtransport::tls::server::build_default_tls_config(identity);
     server.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let client = rustls::ClientConfig::builder_with_provider(
-        rustls::crypto::ring::default_provider().into(),
-    )
-    .with_safe_default_protocol_versions()?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let client = rustls::ClientConfig::builder_with_provider(server.crypto_provider().clone())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     Ok((TlsAcceptor::from(std::sync::Arc::new(server)), client))
 }
 

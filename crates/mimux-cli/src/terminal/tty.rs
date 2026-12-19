@@ -27,7 +27,8 @@ impl Tty {
             .open("/dev/tty")
             .context("opening the controlling terminal")?;
         let original = termios::tcgetattr(&file).context("reading terminal mode")?;
-        let descriptor = AsyncFd::new(file).context("registering terminal I/O")?;
+        // SAFETY: The File owns the open tty and stays in the AsyncFd until drop.
+        let descriptor = unsafe { AsyncFd::register(file) }.context("registering terminal I/O")?;
         let mut raw = original.clone();
         termios::cfmakeraw(&mut raw);
         termios::tcsetattr(descriptor.get_ref(), SetArg::TCSANOW, &raw)

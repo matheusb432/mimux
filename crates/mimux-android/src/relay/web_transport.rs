@@ -28,8 +28,9 @@ use mimux_wire::{
 };
 use tokio::{sync::Semaphore, task::JoinSet};
 use wtransport::{
-    Endpoint, Identity, RecvStream, SendStream, ServerConfig, VarInt,
-    endpoint::{IncomingSession, SessionRequest, endpoint_side::Server},
+    Identity, RecvStream, SendStream, ServerConfig, VarInt,
+    endpoint::{IncomingSessionFuture, SessionRequest},
+    quinn,
 };
 
 use super::{
@@ -69,8 +70,8 @@ pub(super) type SharedCertificates = Arc<Mutex<RelayCertificates>>;
 
 /// The listener at one address.
 pub(super) struct WebTransportListener {
-    endpoint: Endpoint<Server>,
-    listen: SocketAddrV4,
+    endpoint: quinn::Endpoint,
+    handshake_config: Arc<quinn::ServerConfig>,
     context: ListenerContext,
     handshakes: Arc<Semaphore>,
 }
@@ -128,10 +129,16 @@ impl WebTransportListener {
         let identity = lock(&certificates)
             .serving()
             .ok_or(BindWebTransportError::NoCertificate)?;
-        let endpoint = Endpoint::server(configuration(listen, identity)?)?;
+        let config = configuration(listen, identity)?;
+        let endpoint = quinn::Endpoint::new(
+            config.quic_endpoint_config().clone(),
+            Some(config.quic_config().clone()),
+            std::net::UdpSocket::bind(listen)?,
+            Arc::new(quinn::TokioRuntime),
+        )?;
         Ok(Self {
             endpoint,
-            listen,
+            handshake_config: Arc::new(config.quic_config().clone()),
             context: ListenerContext {
                 shared,
                 certificates,
@@ -146,12 +153,12 @@ impl WebTransportListener {
     }
 
     /// The next page that starts a handshake.
-    pub(super) async fn next(&self) -> IncomingSession {
+    pub(super) async fn next(&self) -> Option<quinn::Incoming> {
         self.endpoint.accept().await
     }
 
     /// Brings the certificates up to now and serves another once the week changed.
-    pub(super) fn refresh_certificates(&self) {
+    pub(super) fn refresh_certificates(&mut self) {
         let serving = {
             let mut certificates = lock(&self.context.certificates);
             if !certificates.refresh(self.context.shared.wall_clock.now()) {
@@ -162,11 +169,13 @@ impl WebTransportListener {
         let Some(identity) = serving else {
             return;
         };
-        let reloaded = configuration(self.listen, identity)
-            .map_err(BindWebTransportError::from)
-            .and_then(|configuration| Ok(self.endpoint.reload_config(configuration, false)?));
-        match reloaded {
-            Ok(()) => log::info!("the wake relay serves another certificate"),
+        match configuration(self.context.listen, identity) {
+            Ok(config) => {
+                self.endpoint
+                    .set_server_config(Some(config.quic_config().clone()));
+                self.handshake_config = Arc::new(config.quic_config().clone());
+                log::info!("the wake relay serves another certificate");
+            }
             Err(error) => log::warn!("the wake relay cannot serve its new certificate: {error}"),
         }
     }
@@ -177,13 +186,23 @@ impl WebTransportListener {
     }
 
     /// Runs the handshake of `incoming` and serves its session if the relay admits it.
-    pub(super) fn take(&self, incoming: IncomingSession) {
+    pub(super) fn take(&mut self, incoming: quinn::Incoming) {
         self.refresh_certificates();
         self.context.sweep();
         let Ok(permit) = Arc::clone(&self.handshakes).try_acquire_owned() else {
             log::debug!("the wake relay runs {HANDSHAKES_MAX} handshakes; ignoring another");
             return;
         };
+        // Quinn snapshots the configuration at packet arrival, before this handshake
+        // can trigger the weekly certificate change.
+        let connecting = match incoming.accept_with(Arc::clone(&self.handshake_config)) {
+            Ok(connecting) => connecting,
+            Err(error) => {
+                log::debug!("the wake relay could not start a handshake: {error}");
+                return;
+            }
+        };
+        let incoming = IncomingSessionFuture::with_quic_connecting(connecting);
         let context = self.context.clone();
         tokio::spawn(async move {
             let request = match tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await {
@@ -205,7 +224,7 @@ impl WebTransportListener {
     /// Closes every session and the socket.
     pub(super) fn close(self) {
         self.endpoint.close(
-            VarInt::from_u32(SESSION_ENDED),
+            quinn::VarInt::from_u32(SESSION_ENDED),
             b"the relay stops listening here",
         );
     }

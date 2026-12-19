@@ -115,9 +115,17 @@ _clippy: _wasm-build-directory
     cat "$wasm_output" >&2
     exit $((host_status != 0 ? host_status : wasm_status))
 
+# Check advisories across the workspace and keep Slint’s license local to the Android app.
+[group('quality')]
+check-dependencies:
+    mise exec -- cargo deny --locked --workspace check advisories
+    mise exec -- cargo deny --locked --workspace --exclude mimux-android check licenses
+    mise exec -- cargo deny --locked --manifest-path crates/mimux-android/Cargo.toml --config crates/mimux-android/deny.toml check licenses
+
 # Run the complete read-only static gate.
 [group('quality')]
 check *args: fmt-check lint
+    just check-dependencies
     just git check-wasm
     cargo run --quiet -p xtask -- check-structure
     cargo run --quiet -p xtask -- check-shared-libraries

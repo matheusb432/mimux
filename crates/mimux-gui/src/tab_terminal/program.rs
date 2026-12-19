@@ -184,7 +184,8 @@ impl Program {
             child,
             group,
             terminal: Terminal {
-                descriptor: AsyncFd::new(controller)?,
+                // SAFETY: The OwnedFd keeps this controller open and stable until drop.
+                descriptor: unsafe { AsyncFd::register(controller) }?,
                 probe,
                 reads: AtomicU64::new(0),
             },

@@ -1,0 +1,9 @@
+# Scoped to this app by its --manifest-path in the dependency check.
+[licenses]
+include-dev = true
+allow = [
+    "Apache-2.0", "MIT", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause",
+    "BSD-3-Clause", "ISC", "Unicode-3.0", "MPL-2.0", "CDLA-Permissive-2.0",
+    "BSL-1.0", "Zlib", "CC0-1.0",
+    "LicenseRef-Slint-Royalty-free-2.0",
+]

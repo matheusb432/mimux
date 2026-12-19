@@ -108,7 +108,8 @@ impl Picker {
         fcntl(&master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
         Ok(Self {
             process: Process(process),
-            terminal: AsyncFd::new(master)?,
+            // SAFETY: The File owns the master and is never replaced while registered.
+            terminal: unsafe { AsyncFd::register(master) }?,
             slave,
             directory,
         })
