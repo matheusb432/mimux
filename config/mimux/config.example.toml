@@ -1,0 +1,62 @@
+## Starting fresh? Copy this file to the config.toml location for your platform.
+## If you ran mimux setup, merge the settings you want into the existing tables.
+## [Configuration paths](../../docs/platform-installation.md#platform-ownership)
+##
+## A single computer needs just its name. Choose a stable name in place of
+## "studio". Use the same name as its SSH alias on other computers.
+[remote]
+name = "studio"
+
+## Optional settings start with "# ". Uncomment the settings you want and
+## their table heading if needed. Replace the samples with your own values.
+## Restart the server after changing its settings.
+
+## List other computers by SSH alias. Each alias must match that computer's
+## remote.name. Mimux uses your existing SSH access to list its sessions.
+## [Remote sessions](../../docs/connections.md#sessions-on-other-hosts)
+# hosts = ["travel"]
+
+## After changing the local HTTP port, run mimux setup to update the
+## registered service. --port and MIMUX_PORT take precedence over this file.
+## [Server ports](../../docs/connections.md#command-line-controls)
+# [server]
+# port = 8765
+
+## For phone access with [Tailscale](../../docs/tailscale-access.md), skip
+## these two settings. For your own HTTPS proxy, put both under [server].
+## Use the phone-facing HTTPS address without a path and this computer's
+## private IP for direct UDP terminal streams.
+## [Proxy setup](../../docs/connections.md#your-own-https-address)
+# proxy_origin = "https://studio.example.test"
+# proxy_stream_ip = "192.0.2.20"
+
+## Box sync can change Git remotes and fast-forward clean checkouts from
+## trusted SSH hosts. Projects can override this computer's sync preference.
+## Separately, turn off scheduled fetches from origin with periodic_fetch.
+## [Syncing Git checkouts](../../docs/connections.md#syncing-git-checkouts)
+# [git]
+# box_sync = true
+# periodic_fetch = false
+
+## Web push services see this contact when you send notifications.
+## Subscribe on the phone to receive them.
+## [Push services](../../docs/terminal-notifications.md#push-services)
+# [push]
+# vapid_contact = "mailto:alerts@example.org"
+
+## For the iPhone Lock Screen card, give the path to a private file
+## containing your PushWard API key. Relative paths start beside config.toml.
+## [Phone card setup](../../docs/phone-card.md#setting-it-up)
+# [phone_card]
+# key_file = "keys/pushward-api-key"
+
+## On Linux, try software rendering if GPU acceleration causes problems.
+## Restart mimux-gui to switch renderers.
+## [Software rendering](../../docs/gui/configuration.md#software-rendering)
+# [gui]
+# software_rendering = true
+
+## Keep Ctrl+S and add F2 for Save in the desktop settings picker.
+## [Settings picker](../../docs/gui/configuration.md#settings-picker)
+# [gui.settings.keys]
+# save = ["ctrl+s", "F2"]

@@ -75,6 +75,32 @@ mod tests {
     }
 
     #[test]
+    fn example_config_works_with_and_without_optional_settings() {
+        use mimux_local_transport::instance;
+        use mimux_models::connections::ConfiguredServerPort;
+
+        const EXAMPLE: &str = include_str!("../../../config/mimux/config.example.toml");
+        let expanded = EXAMPLE.replace("\n# ", "\n");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        for (contents, enabled) in [(EXAMPLE, false), (expanded.as_str(), true)] {
+            std::fs::write(&path, contents).unwrap();
+            let problems = configuration_problems(&path, directory.path());
+            assert!(problems.is_empty(), "{problems:?}");
+            let name = remote_hosts::read_name(&path).unwrap().unwrap();
+            assert_eq!(name.as_ref(), "studio");
+            let document = instance::read_configuration(&path).unwrap();
+            let port = instance::configured_port(&document, &path).unwrap();
+            assert_eq!(port.map(ConfiguredServerPort::get), enabled.then_some(8765));
+            assert_eq!(remote_hosts::read_proxy(&path).unwrap().is_some(), enabled);
+            assert_eq!(web_push::config::read(&path).unwrap().is_some(), enabled);
+            let git = remote_hosts::read_git(&path).unwrap();
+            assert_eq!(git.box_sync, enabled);
+            assert_eq!(git.periodic_fetch, !enabled);
+        }
+    }
+
+    #[test]
     fn a_configuration_the_readers_accept_or_a_missing_one_has_no_problems() {
         let directory = tempfile::tempdir().unwrap();
         assert_eq!(

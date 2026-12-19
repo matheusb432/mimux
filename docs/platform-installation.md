@@ -42,6 +42,8 @@ Mimux installs matching `mimux` and `mimux-server` executables. `mimux setup` lo
 
 Setup prints this machine's `remote.name`. Use `--name NAME` to set it explicitly. Otherwise setup keeps the configured name or, if none is set, derives it from the hostname, such as `desk` for `Desk.example.com`. If `remote.hosts` lists other machines and `remote.name` is missing, setup asks for `--name`. See [Sessions on other hosts](connections.md#sessions-on-other-hosts) for how the name must match the SSH alias. `mimux connect` names the machine the same way before it starts a stopped service.
 
+The [commented configuration example](../config/mimux/config.example.toml) shows a single computer and optional server, phone and desktop settings. Merge the settings you want into [your configuration file](#platform-ownership).
+
 Setup leaves autostart disabled. Enable or disable it explicitly with `mimux autostart enable` and `mimux autostart disable`, or use Settings > System after the server has started. These actions change the native login-start definition and the matching `system_settings` row. They do not start or stop the current server process.
 
 On a new Linux or macOS installation, run `mimux setup` in a terminal from the folder you want to work in. It asks what should run your terminals.
