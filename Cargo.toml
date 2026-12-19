@@ -126,7 +126,7 @@ version = "0.38.0"
 edition = "2024"
 license = "MIT"
 publish = false
-repository = "https://github.com/mimux/mimux"
+repository = "https://github.com/matheusb432/mimux"
 
 [workspace.dependencies]
 tokio-util = "0.7.18"
