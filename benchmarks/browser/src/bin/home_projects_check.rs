@@ -1,4 +1,4 @@
-//! Checks immediate profile edits on Home in headless Chromium with touch and mouse input.
+//! Checks immediate profile edits on Home in headless Chromium and `WebKit`.
 
 use std::{convert::Infallible, fs, path::Path, time::Duration};
 
@@ -13,13 +13,15 @@ use mimux_benchmarks::custom_report;
 use mimux_browser_benchmarks::{
     app::{self, ServerProcess},
     browser::{self, Session},
-    handles, profile_projects,
+    handles,
+    pointer::PointerPath,
+    profile_projects,
 };
 use mimux_models::PROFILE_PROJECTS_MAX;
 use mimux_wire::apps::items_feed::ITEMS_FEED_PATH;
 use playwright_rs::{
     expect,
-    protocol::{AriaRole, FilterOptions, GetByRoleOptions, Locator, Page, Viewport},
+    protocol::{AriaRole, FilterOptions, GetByRoleOptions, Locator, Page, Position, Viewport},
 };
 use serde_json::json;
 use tokio::net::UnixListener;
@@ -27,13 +29,16 @@ use tokio::net::UnixListener;
 const BUSY: &str = "project-00";
 const REVIEW: &str = "Review meadow survey";
 const INITIAL_MEMBERS: usize = PROFILE_PROJECTS_MAX - 2;
+const CATALOG_SIZE: usize = INITIAL_MEMBERS + 30;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     if let Some(reason) = app::built_app_missing_reason() {
         bail!(reason);
     }
-    let artifacts = custom_report::workspace_root()?.join(".artifacts/home-projects-check");
+    let artifacts = custom_report::workspace_root()?
+        .join(".artifacts/home-projects-check")
+        .join(browser::Engine::from_env()?.name());
     if artifacts.exists() {
         fs::remove_dir_all(&artifacts)?;
     }
@@ -42,8 +47,7 @@ async fn main() -> Result<()> {
     let root = workspace.path();
     let socket = root.join("reviews.sock");
     let listener = UnixListener::bind(&socket)?;
-    let mut options =
-        profile_projects::server_options(root, PROFILE_PROJECTS_MAX + 1, INITIAL_MEMBERS)?;
+    let mut options = profile_projects::server_options(root, CATALOG_SIZE, INITIAL_MEMBERS)?;
     options.config = Some(format!(
         "[[apps]]\nid = \"reviews\"\nname = \"Reviews\"\nsocket = {}\n",
         serde_json::to_string(&socket)?
@@ -62,21 +66,24 @@ async fn main() -> Result<()> {
     let closed = session.close().await;
     outcome?;
     closed?;
-    let desktop = browser::open_with(|options| {
-        options
-            .is_mobile(false)
-            .has_touch(false)
-            .viewport(Viewport {
-                width: 1200,
-                height: 820,
-            })
-    })
-    .await?;
-    let outcome = desktop_journey(&server, &desktop.page, &artifacts).await;
-    let closed = desktop.close().await;
+    // Linux WebKit lacks WebTransport, which the live activity checks use.
+    if browser::Engine::from_env()? == browser::Engine::Chromium {
+        let desktop = browser::open_with(|options| {
+            options
+                .is_mobile(false)
+                .has_touch(false)
+                .viewport(Viewport {
+                    width: 1200,
+                    height: 820,
+                })
+        })
+        .await?;
+        let outcome = desktop_journey(&server, &desktop.page, &artifacts).await;
+        let closed = desktop.close().await;
+        outcome?;
+        closed?;
+    }
     feed.abort();
-    outcome?;
-    closed?;
     println!(
         "Home project checks passed. Screenshots in {}",
         artifacts.display()
@@ -114,28 +121,21 @@ async fn journey(server: &ServerProcess, session: &Session, artifacts: &Path) ->
     expect(headings.clone())
         .to_have_count(INITIAL_MEMBERS)
         .await?;
-    let item = |name: &str| card(page, name).get_by_text(REVIEW, true);
-    expect(item(BUSY))
-        .with_timeout(Duration::from_secs(30))
-        .to_be_visible()
-        .await
-        .context("the reviews app has a waiting item under its project")?;
+    if browser::Engine::from_env()? == browser::Engine::Chromium {
+        busy_project(session, artifacts).await?;
+    }
 
-    swipe_left(session, &heading(page, BUSY)).await?;
-    expect(heading(page, BUSY)).to_have_count(0).await?;
-    expect(item("Other"))
-        .to_be_visible()
-        .await
-        .context("the waiting item moved to Other")?;
-    expect(undo(page, BUSY)).to_be_enabled().await?;
-    screenshot(page, &artifacts.join("busy-removed.png")).await?;
-    undo(page, BUSY).click(None).await?;
-    expect(item(BUSY)).to_be_visible().await?;
-
+    let idle = heading(page, "project-02");
+    swipe_left(session, &idle, 0.35).await?;
+    profile_projects::settle(page).await?;
+    expect(idle.clone()).to_be_visible().await?;
+    expect(page.locator(".details-project-swipe[data-swiping]"))
+        .to_have_count(0)
+        .await?;
     expect(button(page, "Remove project-02 from profile"))
         .to_be_enabled()
         .await?;
-    swipe_left(session, &heading(page, "project-02")).await?;
+    swipe_left(session, &idle, 0.70).await?;
     expect(headings.nth(2))
         .to_contain_text("project-03")
         .await?;
@@ -168,6 +168,28 @@ async fn journey(server: &ServerProcess, session: &Session, artifacts: &Path) ->
     Ok(())
 }
 
+async fn busy_project(session: &Session, artifacts: &Path) -> Result<()> {
+    let page = &session.page;
+    let item = |name: &str| card(page, name).get_by_text(REVIEW, true);
+    expect(item(BUSY))
+        .with_timeout(Duration::from_secs(30))
+        .to_be_visible()
+        .await
+        .context("the reviews app has a waiting item under its project")?;
+
+    swipe_left(session, &heading(page, BUSY), 0.70).await?;
+    expect(heading(page, BUSY)).to_have_count(0).await?;
+    expect(item("Other"))
+        .to_be_visible()
+        .await
+        .context("the waiting item moved to Other")?;
+    expect(undo(page, BUSY)).to_be_enabled().await?;
+    screenshot(page, &artifacts.join("busy-removed.png")).await?;
+    undo(page, BUSY).click(None).await?;
+    expect(item(BUSY)).to_be_visible().await?;
+    Ok(())
+}
+
 async fn desktop_journey(server: &ServerProcess, page: &Page, artifacts: &Path) -> Result<()> {
     server.authorize_anew(page).await?;
     page.goto(&server.origin(), None).await?;
@@ -184,7 +206,7 @@ async fn desktop_journey(server: &ServerProcess, page: &Page, artifacts: &Path) 
         .await?;
     undo(page, BUSY).click(None).await?;
     expect(heading(page, BUSY)).to_be_visible().await?;
-    profile_projects::open_editor(page, PROFILE_PROJECTS_MAX + 1).await
+    profile_projects::open_editor(page, CATALOG_SIZE).await
 }
 
 async fn screenshot(page: &Page, path: &Path) -> Result<()> {
@@ -249,6 +271,24 @@ async fn add_projects(session: &Session, artifacts: &Path) -> Result<()> {
     expect(choice(&second)).to_be_visible().await?;
     expect(choice(BUSY)).to_have_count(0).await?;
     screenshot(page, &artifacts.join("add-sheet.png")).await?;
+    let last = format!("project-{:02}", CATALOG_SIZE - 1);
+    expect(choice(&last)).to_have_count(0).await?;
+    search.fill(&last, None).await?;
+    expect(choice(&last)).to_be_visible().await?;
+    button(page, "Close").click(None).await?;
+    expect(sheet.clone()).to_be_hidden().await?;
+    button(page, "Add project").click(None).await?;
+    expect(choice(&second)).to_be_visible().await?;
+    expect(choice(&last)).to_have_count(0).await?;
+    sheet
+        .locator(".ui-dialog-body button")
+        .last()
+        .scroll_into_view_if_needed()
+        .await?;
+    expect(choice(&last))
+        .to_have_count(1)
+        .await
+        .context("scrolling reveals the rest of the catalog")?;
     search.fill(&first, None).await?;
     expect(choice(&second)).to_be_hidden().await?;
     session.context.set_offline(true).await?;
@@ -303,23 +343,36 @@ fn heading(page: &Page, name: &str) -> Locator {
     card(page, name).get_by_test_id(handles::SESSION_BUTTON.value())
 }
 
-async fn swipe_left(session: &Session, target: &Locator) -> Result<()> {
+async fn swipe_left(session: &Session, target: &Locator, distance: f64) -> Result<()> {
     target.scroll_into_view_if_needed().await?;
     let bounds = target
         .bounding_box()
         .await?
         .context("project heading has no layout")?;
-    // Playwright's touchscreen binding has tap. Use Chromium touch input for pointer capture.
+    let y = bounds.y + bounds.height / 2.0;
+    let start = Position {
+        x: bounds.x + bounds.width * 0.8,
+        y,
+    };
+    let end = Position {
+        x: start.x - bounds.width * distance,
+        y,
+    };
+    // Playwright exposes native multi-step touch input through Chromium's protocol.
+    if browser::Engine::from_env()? == browser::Engine::Webkit {
+        return PointerPath::new(target.clone(), start, end).run().await;
+    }
     let cdp = session.context.new_cdp_session(&session.page).await?;
-    for (kind, fraction) in [("touchStart", 0.8), ("touchMove", 0.65), ("touchMove", 0.1)] {
+    for (kind, x) in [
+        ("touchStart", start.x),
+        ("touchMove", start.x.midpoint(end.x)),
+        ("touchMove", end.x),
+    ] {
         cdp.send(
             "Input.dispatchTouchEvent",
             Some(json!({
                 "type": kind,
-                "touchPoints": [{
-                    "x": bounds.x + bounds.width * fraction,
-                    "y": bounds.y + bounds.height / 2.0,
-                }],
+                "touchPoints": [{"x": x, "y": y}],
             })),
         )
         .await?;

@@ -36,6 +36,12 @@ pub struct PointerPath {
 }
 
 impl PointerPath {
+    /// Prepares a straight touch gesture in viewport coordinates.
+    #[must_use]
+    pub fn new(target: Locator, start: Position, end: Position) -> Self {
+        Self { target, start, end }
+    }
+
     /// Prepares a left swipe or a grip drag across two rows.
     ///
     /// # Errors
@@ -72,7 +78,7 @@ impl PointerPath {
                 start.y
             },
         };
-        Ok(Self { target, start, end })
+        Ok(Self::new(target, start, end))
     }
 
     /// Dispatches a touch pointer path through production event handlers at 60 Hz.

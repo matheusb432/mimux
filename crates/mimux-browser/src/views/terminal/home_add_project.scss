@@ -21,7 +21,9 @@
   }
 
   .ui-dialog > .home-add-sheet {
-    @include ui.smoked-glass;
+    // Precompose the tint over a solid surface so moving the sheet doesn't resample Home.
+    background: var(--glass-sheen), linear-gradient(var(--glass-tint), var(--glass-tint)), var(--icon-button);
+    box-shadow: inset 0 0 0 1px var(--glass-edge), 0 18px 50px rgb(0 0 0 / 55%);
     position: relative;
     height: min(100%, 83dvh);
     max-height: 100%;
@@ -61,6 +63,12 @@
     .ui-dialog-body {
       flex: 1;
       padding: 0 ui.space(3);
+    }
+
+    .home-add-choices {
+      display: flex;
+      flex: none;
+      flex-direction: column;
     }
 
     .ui-dialog-actions {

@@ -134,23 +134,26 @@ fn ProjectHeading(
     let i18n = use_i18n();
     let row = NodeRef::<html::Div>::new();
     let active = use_heading_swipe(row, pending, on_remove);
-    let reveal = move || active.get().map_or(0.0, |gesture| -gesture.offset);
+    let offset = Memo::new(move |_| active.get().map_or(0.0, |gesture| gesture.offset));
+    let armed = Memo::new(move |_| active.get().is_some_and(ProjectGesture::armed));
     view! {
         <div
             node_ref=row
             class="details-project-swipe"
-            data-swiping=move || (reveal() > 0.0).then_some("true")
-            data-armed=move || active.get().is_some_and(ProjectGesture::armed).then_some("true")
-            style=move || {
-                let width = reveal();
-                (width > 0.0).then(|| format!("--project-reveal:{width}px"))
-            }
+            data-swiping=move || (offset.get() < 0.0).then_some("true")
+            data-armed=move || armed.get().then_some("true")
         >
-            <div class="details-project-action" aria-hidden="true">
-                <LucideIcon icon=icondata::LuTrash2 />
-                {move || t_string!(i18n, profile_projects.remove)}
-            </div>
-            <div class="details-project-surface">
+            <div
+                class="details-project-surface"
+                style:transform=move || {
+                    let x = offset.get();
+                    (x < 0.0).then(|| format!("translateX({x}px)"))
+                }
+            >
+                <div class="details-project-action" aria-hidden="true">
+                    <LucideIcon icon=icondata::LuTrash2 />
+                    {move || t_string!(i18n, profile_projects.remove)}
+                </div>
                 {children()}
                 <IconButton
                     tone=IconButtonTone::Danger
@@ -207,6 +210,9 @@ fn use_heading_swipe(
         let Some(mut gesture) = current(&event) else {
             return;
         };
+        if gesture.motion == Motion::Scroll {
+            return;
+        }
         let pressed = gesture.motion == Motion::Press;
         if gesture.move_to(f64::from(event.client_x()), f64::from(event.client_y())) {
             haptics.tap();

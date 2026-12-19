@@ -625,12 +625,13 @@ e2e-closed-search:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin closed_thread_search_check
 
-# Check Home's project removal, undo, activity grouping, and add sheet in headless Chromium.
+# Check Home's project removal, undo, activity grouping, and add sheet in headless Chromium and WebKit.
 [group('quality')]
 e2e-home-projects:
     @just build
-    @just install-browsers chromium
+    @just install-browsers chromium webkit
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin home_projects_check
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=webkit PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin home_projects_check
 
 # Check, in headless Chromium at phone size, that a swipe scrolls a terminal's history by the same lines after the terminal loses rows as before.
 [group('quality')]

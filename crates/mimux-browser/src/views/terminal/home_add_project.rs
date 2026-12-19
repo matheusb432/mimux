@@ -1,5 +1,7 @@
-use leptos::prelude::*;
+use leptos::{ev, html, prelude::*};
 use leptos_i18n::{t_string, td_string};
+use leptos_use_element_size::use_element_size;
+use leptos_use_event_listener::use_event_listener;
 use leptos_use_timeout_fn::{UseTimeoutFnReturn, use_timeout_fn};
 use mimux_i18n::{list_projects_error_message, use_i18n};
 use mimux_models::{
@@ -40,6 +42,7 @@ pub(super) fn HomeAddProject() -> impl IntoView {
     let membership = expect_context::<HomeMembership>();
     let profile = Memo::new(move |_| membership.profile());
     let open = RwSignal::new(false);
+    let viewport = NodeRef::<html::Div>::new();
     let show_results = RwSignal::new(false);
     let query = RwSignal::new(String::new());
     let added = RwSignal::new(None);
@@ -89,9 +92,13 @@ pub(super) fn HomeAddProject() -> impl IntoView {
             >
                 <section class="ui-dialog-surface home-add-sheet">
                     <SheetHeader profile full open query />
-                    <div class="ui-dialog-body" aria-busy=move || membership.pending().to_string()>
+                    <div
+                        node_ref=viewport
+                        class="ui-dialog-body"
+                        aria-busy=move || membership.pending().to_string()
+                    >
                         <Show when=move || show_results.get()>
-                            <CatalogResults profile query added disabled add />
+                            <CatalogResults viewport profile query added disabled add />
                         </Show>
                     </div>
                     <footer class="ui-dialog-actions">
@@ -169,6 +176,7 @@ fn SheetHeader(
 
 #[component]
 fn CatalogResults(
+    viewport: NodeRef<html::Div>,
     profile: Memo<Option<Profile>>,
     query: RwSignal<String>,
     added: RwSignal<Option<ProjectId>>,
@@ -215,6 +223,8 @@ fn CatalogResults(
                     project_choices(&projects, profile, &query.get(), added.get().as_ref())
                 })
             });
+            let list = NodeRef::<html::Div>::new();
+            let visible = use_catalog_rows(viewport, list, choices, query);
             view! {
                 <Show when=move || {
                     choices.with(Vec::is_empty)
@@ -228,17 +238,61 @@ fn CatalogResults(
                         view! { <StatusState variant=StatusStateVariant::Empty message /> }
                     }}
                 </Show>
-                <For
-                    each=move || choices.get()
-                    key=|project| project.id().clone()
-                    children=move |project| {
-                        project_choice(&project, profile, query, added, disabled, add)
-                    }
-                />
+                <div node_ref=list class="home-add-choices">
+                    <For
+                        each=visible
+                        key=|project| project.id().clone()
+                        children=move |project| {
+                            project_choice(&project, profile, query, added, disabled, add)
+                        }
+                    />
+                </div>
             }
             .into_any()
         }
     }
+}
+
+/// Append ahead of scrolling without replacing rows that may hold keyboard focus.
+fn use_catalog_rows(
+    viewport: NodeRef<html::Div>,
+    list: NodeRef<html::Div>,
+    choices: Memo<Vec<Project>>,
+    query: RwSignal<String>,
+) -> impl Fn() -> Vec<Project> + Copy {
+    const BATCH: usize = 16;
+    let limit = RwSignal::new(BATCH);
+    let viewport_height = use_element_size(viewport).height;
+    let list_height = use_element_size(list).height;
+    Effect::watch(
+        move || query.get(),
+        move |_, _, _| {
+            limit.set(BATCH);
+            if let Some(element) = viewport.get_untracked() {
+                element.set_scroll_top(0);
+            }
+        },
+        false,
+    );
+    let scroll_top = RwSignal::new(0);
+    let _ = use_event_listener(viewport, ev::scroll, move |_| {
+        if let Some(element) = viewport.get_untracked() {
+            scroll_top.set(element.scroll_top());
+        }
+    });
+    Effect::new(move |_| {
+        let height = viewport_height.get();
+        let content = list_height.get();
+        let end = limit.get_untracked();
+        if height > 0.0
+            && content > 0.0
+            && end < choices.with(Vec::len)
+            && content - f64::from(scroll_top.get()) <= height * 1.5
+        {
+            limit.set(end + BATCH);
+        }
+    });
+    move || choices.with(|rows| rows[..limit.get().min(rows.len())].to_vec())
 }
 
 fn project_choices(

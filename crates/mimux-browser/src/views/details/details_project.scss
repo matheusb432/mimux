@@ -26,9 +26,8 @@
   }
 
   .details-project-swipe {
-    --project-reveal: 0px;
     position: relative;
-    overflow: hidden;
+    overflow: clip;
     border-radius: var(--radius-xl);
     touch-action: pan-y pinch-zoom;
     user-select: none;
@@ -36,6 +35,7 @@
     -webkit-touch-callout: none;
 
     &[data-swiping] .details-project-surface {
+      will-change: transform;
       background-color: var(--surface);
       box-shadow: 6px 0 18px rgb(0 0 0 / 30%);
     }
@@ -47,10 +47,7 @@
     &:not([data-swiping]) {
       @include ui.motion {
         .details-project-surface {
-          @include ui.transition(translate, 150ms, var(--ease-out));
-        }
-        .details-project-action {
-          @include ui.transition(width, 150ms, var(--ease-out));
+          @include ui.transition(transform, 150ms, var(--ease-out));
         }
       }
     }
@@ -59,12 +56,12 @@
   .details-project-action {
     position: absolute;
     top: 50%;
-    right: var(--spacing);
+    left: 100%;
     translate: 0 -50%;
     display: flex;
     align-items: center;
     gap: ui.space(2);
-    width: var(--project-reveal);
+    width: 100%;
     height: ui.space(11);
     overflow: hidden;
     border-radius: ui.$round-radius;
@@ -83,7 +80,6 @@
 
   .details-project-surface {
     position: relative;
-    translate: calc(-1 * var(--project-reveal)) 0;
     border-radius: var(--radius-xl);
     --remove-size: #{ui.space(7)};
 
