@@ -24,11 +24,12 @@ install-prepared *args:
 [group('cli')]
 [confirm("This replaces the current user's Mimux service registration and autostart setting, then uninstalls Mimux, which also removes its Tailscale Serve mapping and agent hooks. Continue?")]
 [script('bash')]
-smoke bin_directory port='7681':
+smoke bin_directory port='7681' update_from='':
     set -Eeuo pipefail
     mimux={{ quote(bin_directory / "mimux") }}
     server={{ quote(bin_directory / "mimux-server") }}
     port={{ quote(port) }}
+    update_from={{ quote(update_from) }}
     export MIMUX_PORT="$port"
 
     diagnose() {
@@ -71,6 +72,19 @@ smoke bin_directory port='7681':
     "$mimux" status
     index=$(curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:$port/")
     [[ $index == *"<html"* ]]
+    if [[ -n $update_from ]]; then
+      previous_pid=$("$mimux" status --json | jq -er '.pid')
+      "$mimux" settings file-icon-theme material
+      "$mimux" update --from "$update_from"
+      wait_for_status 0
+      "$mimux" status --json | jq -e --argjson previous "$previous_pid" '.pid != null and .pid != $previous'
+      "$mimux" settings get | jq -e '.file_icon_theme == "material"'
+      if [[ ${GITHUB_REF_TYPE:-} == tag ]]; then
+        build="${GITHUB_REF_NAME#v} ($MIMUX_BUILD_COMMIT)"
+        [[ $("$mimux" --version | tr -d '\r') == "mimux $build" ]]
+        [[ $("$server" --version | tr -d '\r') == "mimux-server $build" ]]
+      fi
+    fi
     "$mimux" down
     wait_for_status 3
     "$mimux" autostart enable

@@ -1,0 +1,51 @@
+name: Linux checks
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.repository == 'matheusb432/mimux'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - uses: ./.github/actions/setup-build
+      - name: Install formatting, lint and test tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          rustup toolchain install nightly-2026-10-19 --profile minimal --component rustfmt
+          echo "RUSTFMT=$(rustup which --toolchain nightly-2026-10-19 rustfmt)" >> "$GITHUB_ENV"
+          mise install --locked cargo-deny
+          mise use --global bun@1.4.4 buf@1.75.0 ast-grep@0.51.2 oxlint@1.93.0 \
+            rumdl@0.3.4 github:quarylabs/sqruff@0.44.0 cargo:leptosfmt@0.1.33 cargo:cargo-nextest@0.9.154
+          mise reshim
+          sudo apt-get install -y --no-install-recommends tmux openssh-server iproute2
+      - run: bash .github/tests/test-install.sh
+      - run: just setup
+      - run: just fmt-check
+      - run: just check
+      - name: Prepare the isolated network tests on the disposable runner
+        run: |
+          sudo modprobe sch_netem
+          sudo modprobe veth
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: just test

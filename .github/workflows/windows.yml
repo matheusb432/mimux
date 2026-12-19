@@ -1,58 +1,55 @@
-name: windows
+name: Windows release check
 
 on:
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
-concurrency:
-  group: windows-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   install:
+    if: github.repository == 'matheusb432/mimux' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     runs-on: windows-2025
     timeout-minutes: 180
     defaults:
       run:
         shell: bash
     env:
-      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: 1
+      TARGET: x86_64-pc-windows-msvc
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: '1'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v4
-        with:
-          version: 2026.8.8
-          install_args: rust just protoc cargo-binstall cargo:cargo-nextest cargo:trunk cargo:sqlx-cli
-      - uses: ./.github/actions/build-identity
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-bin: false
-          cache-on-failure: true
+      - uses: ./.github/actions/setup-build
       - uses: ./.github/actions/setup-dev-database
-      - name: Build and install from the source checkout
-        id: install
-        run: just cli install-prepared --root .artifacts/install
-      - name: Exercise the installed lifecycle
-        run: just --yes cli smoke .artifacts/install/bin
-      - name: Upload installed executables
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: mimux-windows-${{ github.sha }}
-          path: .artifacts/install/bin/
+          name: client
+          path: crates/mimux-server/browser-dist
+      - name: Build and package the Windows executables
+        run: |
+          cargo build --locked --release --target "$TARGET" -p mimux -p gtl-cli -p pwf-app --features pwf-app/nvim,pwf-app/mcp
+          just licenses "$TARGET"
+          just package "$TARGET"
+      - name: Install the checksummed archive
+        shell: powershell
+        run: |
+          $package = Get-Item target/packages/*.zip
+          $digest = (Get-FileHash -Algorithm SHA256 $package).Hash
+          "$digest  $($package.Name)" | Set-Content -Encoding ascii target/packages/SHA256SUMS
+          ./install.ps1 -From $package.DirectoryName
+      - name: Exercise the installed service, client, update and uninstall
+        run: just --yes cli smoke "$LOCALAPPDATA/Programs/mimux" 7681 "$PWD/target/packages"
+      - name: Remove the scheduled task after a failed smoke test
+        if: failure()
+        run: |
+          if [[ -f "$LOCALAPPDATA/Programs/mimux/mimux.exe" ]]; then
+            "$LOCALAPPDATA/Programs/mimux/mimux.exe" uninstall
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows
+          path: target/packages/*.zip
           if-no-files-found: error
-          retention-days: 7
-      - name: Test the workspace
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: just test
-      - name: Lint Windows-specific code
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: cargo clippy --locked --workspace --exclude mimux-browser --all-targets -- -D warnings
-      - name: Stop the scheduled task
-        if: always()
-        run: .artifacts/install/bin/mimux down || true
+          retention-days: 1

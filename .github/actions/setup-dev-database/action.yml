@@ -6,7 +6,8 @@ runs:
   steps:
     - name: Cache the migrated database
       id: database
-      uses: actions/cache@v5
+      if: github.ref_type != 'tag'
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: .run/dev-state/data/mimux/mimux.db
         key: mimux-dev-${{ runner.os }}-${{ hashFiles('crates/mimux-migrator/migrations*/*.sql', 'xtask/src/verbs/database.rs', 'xtask/src/sqlx_cli.rs') }}

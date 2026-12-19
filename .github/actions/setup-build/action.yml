@@ -1,0 +1,42 @@
+name: Prepare the release toolchain
+description: Install native build dependencies and stamp the checked-out version
+
+runs:
+  using: composite
+  steps:
+    - name: Install the Rust toolchain
+      shell: bash
+      run: |
+        rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+        rustup default 1.100.1
+    - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4
+      with:
+        version: 2026.11.7
+        install: false
+        cache: false
+    - name: Install Ubuntu build and runtime libraries
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends gnome-shell libglib2.0-bin jq libssl-dev
+        mise bootstrap --only packages --yes
+    - name: Install build tools
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        mise use --global just@1.59.0 protoc@36.2 cargo-binstall@1.27.0
+        mise use --global cargo:cargo-about@0.9.3
+        mise install --locked cargo:sqlx-cli
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          mise install --locked zig
+          mise use --global cargo:trunk@0.22.1
+        fi
+        mise reshim
+    - uses: ./.github/actions/build-identity
+    - name: Fetch sources for offline license generation
+      shell: bash
+      run: cargo fetch --locked
