@@ -1,17 +1,12 @@
-//! What a window with the needs-you inbox, the quake, publishes for the desktop: the agents in
-//! its inbox, which Mimux Shell counts in GNOME's top bar and notifies about, and the answers and
-//! jumps the desktop asks for. Each entry names its agent's thread and the revision of
-//! its wait, so an answer meant for an earlier wait is refused.
+//! The quake publishes inbox agents and a separate list of questions in finished turns.
+//! Desktop requests identify the thread, and answers also name the revision of its wait.
 
 use mimux_models::{
-    HostSession,
-    agents::{
-        AgentActivityRevision, AgentAnswer, AgentHarness, AgentKey, AgentTime, SessionMark,
-        thread_zones::ThreadZones,
-    },
+    HostSession, ProjectAppearance,
+    agents::{AgentActivityRevision, AgentAnswer, AgentHarness, AgentKey, AgentTime, SessionMark},
 };
 
-use super::{AgentAnswerChoice, AgentState, app_items::NeedsYouRow, current_agent_time};
+use super::{AgentAnswerChoice, AgentState};
 use crate::window_shell::WindowShell;
 
 /// Bounds the identifier a desktop request names, past any a thread key yields.
@@ -44,7 +39,7 @@ impl DeskAttentionId {
     }
 }
 
-/// What an entry's agent waits on.
+/// Why the desktop lists an agent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeskAttentionKind {
     /// Permission to run a call.
@@ -53,20 +48,23 @@ pub enum DeskAttentionKind {
     Question,
     /// Its turn failed.
     Failed,
+    /// A finished turn asks a question in its final message.
+    Review,
 }
 
-/// One agent that needs the owner.
+/// An agent in the inbox or awaiting review.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeskAttentionEntry {
     pub id: DeskAttentionId,
     pub revision: AgentActivityRevision,
     pub session: HostSession,
     pub harness: AgentHarness,
+    pub project: ProjectAppearance,
     pub title: String,
     pub kind: DeskAttentionKind,
     /// The pending command, question, or error.
     pub detail: String,
-    /// When the agent started needing the owner.
+    /// When the agent entered this state.
     pub since: AgentTime,
     /// The answers the inbox offers; none when only its session can answer.
     pub answers: Vec<AgentAnswerChoice>,
@@ -75,13 +73,14 @@ pub struct DeskAttentionEntry {
     pub answer_typed: bool,
 }
 
-/// The agents that need the owner, in the inbox's order, and the most urgent mark among them. The
-/// default is unavailable.
+/// The inbox mark and entries exclude quiet reviews. The default is unavailable.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DeskAttention {
     /// Absent while no agent needs the owner.
     pub mark: Option<SessionMark>,
     pub entries: Vec<DeskAttentionEntry>,
+    pub reviews: Vec<DeskAttentionEntry>,
+    pub inbox_open: bool,
     /// Whether the window reaches its server and heard its agents, so the entries are all that
     /// wait; while it does not, it lists none.
     pub available: bool,
@@ -101,8 +100,7 @@ pub enum DeskAttentionRefusal {
 }
 
 impl WindowShell {
-    /// The agents in the window's inbox; empty when the window offers none, and unavailable while
-    /// it cannot reach its server or has not heard its agents yet.
+    /// The quake's inbox and quiet reviews, unavailable until the server reports its agents.
     #[must_use]
     pub fn desk_attention(&self) -> DeskAttention {
         let available = !self.server_lost() && self.agents.observed();
@@ -112,37 +110,23 @@ impl WindowShell {
                 ..DeskAttention::default()
             };
         }
-        let since: Vec<(AgentKey, AgentTime)> = {
-            let reviews = self.agents.projected_reviews();
-            let zones = ThreadZones::new(
-                &self.agents.snapshot,
-                self.agents.threads.as_ref(),
-                &reviews,
-            );
-            zones
-                .needs_owner
-                .iter()
-                .map(|agent| (agent.key(), agent.since()))
-                .collect()
-        };
-        let entries: Vec<DeskAttentionEntry> = self
-            .agents
-            .needs_you(current_agent_time())
-            .into_iter()
-            .filter_map(|row| match row {
-                NeedsYouRow::Agent(agent) => Some(agent),
-                NeedsYouRow::Item(_) => None,
-            })
-            .filter_map(|agent| {
-                let (_, since) = since.iter().find(|(key, _)| *key == agent.key)?;
-                let ask = agent.ask.unwrap_or_else(|| super::AgentAskView {
-                    detail: String::new(),
-                    detail_is_command: false,
-                    answers: Vec::new(),
-                    answer_typed: false,
-                    notice: None,
-                    answering: false,
-                });
+        let mut entries = Vec::new();
+        let mut reviews = Vec::new();
+        for (agent, since) in self.agents.attention_rows() {
+            let entry = |kind, detail, answers, answer_typed| DeskAttentionEntry {
+                id: DeskAttentionId::from_key(&agent.key),
+                revision: agent.revision,
+                project: self.session_appearance(&agent.session),
+                session: agent.session,
+                harness: agent.harness,
+                title: agent.title,
+                kind,
+                detail,
+                since,
+                answers,
+                answer_typed,
+            };
+            if let Some(ask) = agent.ask {
                 let kind = if agent.state == AgentState::Errored {
                     DeskAttentionKind::Failed
                 } else if ask.detail_is_command {
@@ -150,20 +134,19 @@ impl WindowShell {
                 } else {
                     DeskAttentionKind::Question
                 };
-                Some(DeskAttentionEntry {
-                    id: DeskAttentionId::from_key(&agent.key),
-                    revision: agent.revision,
-                    session: agent.session,
-                    harness: agent.harness,
-                    title: agent.title,
-                    kind,
-                    detail: ask.detail,
-                    since: *since,
-                    answers: ask.answers,
-                    answer_typed: ask.answer_typed,
-                })
-            })
-            .collect();
+                entries.push(entry(kind, ask.detail, ask.answers, ask.answer_typed));
+            } else {
+                let mut lines = Vec::new();
+                for question in agent.questions {
+                    lines.push(question.text);
+                    for option in question.options {
+                        lines.push(format!("• {option}"));
+                    }
+                }
+                let detail = lines.join("\n");
+                reviews.push(entry(DeskAttentionKind::Review, detail, Vec::new(), false));
+            }
+        }
         let mark = if entries.is_empty() {
             None
         } else if entries
@@ -177,6 +160,8 @@ impl WindowShell {
         DeskAttention {
             mark,
             entries,
+            reviews,
+            inbox_open: self.agents.inbox.open,
             available,
         }
     }
@@ -204,8 +189,7 @@ impl WindowShell {
         Ok(())
     }
 
-    /// Shows the session of the agent `id` names, as Enter on its inbox row does, and closes
-    /// the sheet.
+    /// Opens a wait or a review in its session and closes the inbox sheet.
     pub fn show_desk_attention(
         &mut self,
         id: &DeskAttentionId,
@@ -224,14 +208,10 @@ impl WindowShell {
             return Err(DeskAttentionRefusal::Unavailable);
         }
         self.agents
-            .needs_you(current_agent_time())
+            .attention_rows()
             .into_iter()
-            .find_map(|row| match row {
-                NeedsYouRow::Agent(agent) if DeskAttentionId::from_key(&agent.key) == *id => {
-                    Some(agent)
-                }
-                NeedsYouRow::Agent(_) | NeedsYouRow::Item(_) => None,
-            })
+            .map(|(agent, _)| agent)
+            .find(|agent| DeskAttentionId::from_key(&agent.key) == *id)
             .ok_or(DeskAttentionRefusal::Absent)
     }
 }

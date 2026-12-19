@@ -173,6 +173,8 @@ pub enum SummonReason {
     Request,
     /// The waiting-agent chord, which lands on the agent that has waited longest.
     WaitingAgent,
+    /// Shows the needs-you sheet.
+    Inbox,
 }
 
 impl SummonReason {
@@ -185,6 +187,7 @@ impl SummonReason {
         match reason.as_deref() {
             Some("toggle") => Self::Toggle,
             Some("waiting-agent") => Self::WaitingAgent,
+            Some("inbox") => Self::Inbox,
             _ => Self::Request,
         }
     }
@@ -343,6 +346,10 @@ mod tests {
 
     #[test]
     fn summon_reasons_default_to_a_request() {
+        assert_eq!(
+            SummonReason::from_variant(&report("{'reason': <'inbox'>}")),
+            SummonReason::Inbox
+        );
         assert_eq!(
             SummonReason::from_variant(&report("{'reason': <'waiting-agent'>}")),
             SummonReason::WaitingAgent

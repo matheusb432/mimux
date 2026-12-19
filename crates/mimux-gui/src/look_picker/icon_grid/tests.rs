@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
+use mimux_gui::appearance_texture::TEXTURES_MAX;
+
 use super::*;
-use crate::appearance_icon::TEXTURES_MAX;
 
 const SETTLE_DURATION_MAX: Duration = Duration::from_secs(5);
 

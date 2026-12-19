@@ -252,9 +252,9 @@ impl WindowShell {
             .map(tabs::SessionTab::id);
         match tab {
             Some(id) if self.stop(id).is_none() => {
-                let needs_owner = self.capabilities.agents_panel
-                    && self.agents.waiting_sessions().contains(&session);
-                self.visit_agent_tab(id, needs_owner);
+                let on_tour = self.capabilities.agents_panel
+                    && self.agents.tour_sessions().contains(&session);
+                self.visit_agent_tab(id, on_tour);
             }
             // The quake keeps its own sessions and opens them itself.
             Some(_) | None if self.capabilities.keeps_own_sessions() => self.open_session(session),

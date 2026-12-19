@@ -196,6 +196,9 @@ mod window_role;
 mod window_view;
 
 #[cfg(target_os = "linux")]
+use application::LaunchTarget;
+
+#[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
     let timing = launch_timing::LaunchTiming::from_process_start();
     match run(timing) {
@@ -286,10 +289,11 @@ fn run_development(
 enum RoleRequest {
     /// A command about the running window instead of a launch.
     Instance(window_role::WindowKind, InstanceCommand),
-    /// Launches the window or raises the running one, which shows `session` when given.
+    Pending,
+    /// Launches the window or raises the running one.
     Launch {
         role: window_role::WindowRole,
-        session: Option<mimux_models::HostSession>,
+        target: Option<LaunchTarget>,
     },
     /// Launches the git window or raises the running one; a background launch leaves a running
     /// window as it is and starts a new one minimized.
@@ -302,10 +306,7 @@ enum RoleRequest {
 #[cfg(target_os = "linux")]
 impl RoleRequest {
     const fn launch(role: window_role::WindowRole) -> Self {
-        Self::Launch {
-            role,
-            session: None,
-        }
+        Self::Launch { role, target: None }
     }
 }
 
@@ -324,9 +325,13 @@ fn quake_request(arguments: invocation::QuakeArguments) -> anyhow::Result<RoleRe
             RoleRequest::Instance(WindowRole::Quake.into(), instance::status)
         }
         Some(QuakeCommand::Stop) => RoleRequest::Instance(WindowRole::Quake.into(), instance::stop),
+        Some(QuakeCommand::Inbox) => RoleRequest::Launch {
+            role: WindowRole::Quake,
+            target: Some(LaunchTarget::Inbox),
+        },
         Some(QuakeCommand::Open(arguments)) => RoleRequest::Launch {
             role: WindowRole::Quake,
-            session: Some(arguments.into_session()),
+            target: Some(LaunchTarget::Session(arguments.into_session())),
         },
     })
 }
@@ -404,6 +409,10 @@ fn role_request(
     Ok(match command {
         Some(Command::Status) => RoleRequest::Instance(WindowRole::Main.into(), instance::status),
         Some(Command::Stop) => RoleRequest::Instance(WindowRole::Main.into(), instance::stop),
+        Some(Command::Pending) => {
+            anyhow::ensure!(!profile, "`--profile` does not apply to `pending`");
+            RoleRequest::Pending
+        }
         Some(Command::Open(arguments)) => {
             anyhow::ensure!(
                 !profile,
@@ -411,7 +420,7 @@ fn role_request(
             );
             RoleRequest::Launch {
                 role: WindowRole::Main,
-                session: Some(arguments.into_session()),
+                target: Some(LaunchTarget::Session(arguments.into_session())),
             }
         }
         Some(Command::Quake(arguments)) => {
@@ -442,7 +451,11 @@ fn role_request(
             );
             git_request(arguments)?
         }
-        Some(Command::Settings) | None => RoleRequest::launch(WindowRole::Main),
+        Some(Command::Settings) => RoleRequest::Launch {
+            role: WindowRole::Main,
+            target: Some(LaunchTarget::Settings),
+        },
+        None => RoleRequest::launch(WindowRole::Main),
         Some(Command::Development(_) | Command::ShaderWorkshop(_)) => {
             anyhow::bail!("this command does not open a window")
         }
@@ -458,7 +471,6 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
     use window_role::WindowRole;
 
     let invocation = invocation::Invocation::parse();
-    let settings = matches!(invocation.command, Some(Command::Settings));
     let serverless = invocation.port.is_none() && invocation.profile.is_none();
     let toggle = toggles_ask(invocation.command.as_ref());
     let background = starts_in_background(invocation.command.as_ref());
@@ -488,12 +500,19 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
         configure()?;
     }
     let port = local_server::port_from_environment(invocation.port)?;
-    let (role, session) = match request {
+    let (role, target) = match request {
         RoleRequest::Instance(role, command) => {
             command(role, port)?;
             return Ok(std::process::ExitCode::SUCCESS);
         }
-        RoleRequest::Launch { role, session } => (role, session),
+        RoleRequest::Pending => {
+            let Some(session) = instance::pending_session(port)? else {
+                println!("No agent session needs you.");
+                return Ok(std::process::ExitCode::SUCCESS);
+            };
+            (WindowRole::Main, Some(LaunchTarget::Session(session)))
+        }
+        RoleRequest::Launch { role, target } => (role, target),
         RoleRequest::LaunchGit {
             scene: Some(output),
             ..
@@ -516,8 +535,10 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
             });
         }
     };
-    let role = match (role, &session) {
-        (WindowRole::Main, Some(session)) => open_route::window_role_for_open(port, session),
+    let role = match (role, &target) {
+        (WindowRole::Main, Some(LaunchTarget::Session(session))) => {
+            open_route::window_role_for_open(port, session)
+        }
         (role, _) => role,
     };
     // The window in focus decides before the Ask window takes the focus.
@@ -526,8 +547,7 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
         role,
         port,
         profile: invocation.profile,
-        session,
-        settings,
+        target,
         summon,
         background,
         configuration,
@@ -550,4 +570,32 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
 fn main() -> std::process::ExitCode {
     eprintln!("mimux-gui supports only Linux");
     std::process::ExitCode::FAILURE
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use clap::Parser as _;
+
+    use super::*;
+
+    #[test]
+    fn shortcuts_request_the_inbox_or_the_next_pending_session() {
+        let request = |args: &[&str]| {
+            let invocation = invocation::Invocation::try_parse_from(args).unwrap();
+            role_request(invocation.command, invocation.profile.is_some())
+        };
+        assert!(matches!(
+            request(&["mimux-gui", "quake", "inbox"]),
+            Ok(RoleRequest::Launch {
+                role: window_role::WindowRole::Quake,
+                target: Some(LaunchTarget::Inbox),
+            })
+        ));
+        assert!(matches!(
+            request(&["mimux-gui", "pending"]),
+            Ok(RoleRequest::Pending)
+        ));
+        assert!(request(&["mimux-gui", "quake", "--background", "inbox"]).is_err());
+        assert!(request(&["mimux-gui", "--profile", "work", "pending"]).is_err());
+    }
 }

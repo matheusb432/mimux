@@ -21,7 +21,7 @@ use crate::window_shell::{ScratchFolder, WindowShell, catalog_editor::Leave, pal
 /// Whether the sheet is open and which row it selects.
 #[derive(Debug, Default)]
 pub(super) struct AgentsInbox {
-    open: bool,
+    pub(super) open: bool,
     /// Absent until the owner moves; the first row is selected then.
     selected: Option<InboxRowKey>,
 }

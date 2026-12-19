@@ -83,15 +83,46 @@ impl AgentsPanel {
         rows
     }
 
-    /// The needs-you zone's rows among `zones` at `now`: waiting agents and apps' waiting items,
-    /// oldest first, then failed agents, the pins leading.
-    fn needs_you_rows(&self, zones: &ThreadZones<'_>, now: AgentTime) -> Vec<NeedsYouRow> {
+    fn needs_you_agents(
+        &self,
+        zones: &ThreadZones<'_>,
+        now: AgentTime,
+    ) -> Vec<(AgentRowView, AgentTime)> {
         let mut needing_owner: Vec<_> = zones
             .needs_owner
             .iter()
             .map(|agent| (self.needs_row(*agent, now), agent.since()))
             .collect();
         needing_owner.sort_by_key(|(row, _)| self.pin_order(&row.session).unwrap_or(usize::MAX));
+        needing_owner
+    }
+
+    /// Inbox agents followed by live, unclosed turns that finished with questions.
+    pub(super) fn attention_rows(&self) -> Vec<(AgentRowView, AgentTime)> {
+        let now = super::current_agent_time();
+        let reviews = self.projected_reviews();
+        let zones = ThreadZones::new(&self.snapshot, self.threads.as_ref(), &reviews);
+        let mut agents = self.needs_you_agents(&zones, now);
+        let first_review = agents.len();
+        agents.extend(zones.to_review.into_iter().filter_map(|thread| {
+            let ZonedThread::Live(agent) = thread else {
+                return None;
+            };
+            if !agent.status.is_finished() || agent.status.turn_questions.is_none() {
+                return None;
+            }
+            let row = rows::live_row(agent, AgentZone::ToReview, now);
+            Some((row, agent.since()))
+        }));
+        agents[first_review..]
+            .sort_by_key(|(row, _)| self.pin_order(&row.session).unwrap_or(usize::MAX));
+        agents
+    }
+
+    /// The needs-you zone's rows among `zones` at `now`: waiting agents and apps' waiting items,
+    /// oldest first, then failed agents, the pins leading.
+    fn needs_you_rows(&self, zones: &ThreadZones<'_>, now: AgentTime) -> Vec<NeedsYouRow> {
+        let needing_owner = self.needs_you_agents(zones, now);
         let mut items = self.app_items.rows(now);
         for item in &mut items {
             item.notice = self.notice_for(&NoticeTarget::Item(item.key.clone()), now);

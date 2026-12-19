@@ -44,10 +44,10 @@ pub(crate) const ACTIVATION_TOKEN_ACTION: &str = "use-activation-token";
 /// Selects a profile by name or id; its state is the selected profile's id, empty before the
 /// desktop reports one.
 const SELECT_PROFILE_ACTION: &str = "select-profile";
-/// Publishes whether the window is active and what its shown tab shows, for `mimux-gui ask
-/// toggle` to read; its state is a [`SummonContext`] that only the window changes.
+/// Publishes the focused tab to the Ask and pending shortcuts as a [`SummonContext`].
 pub(crate) const CONTEXT_ACTION: &str = "context";
 const OPEN_SETTINGS_ACTION: &str = "open-settings";
+const OPEN_INBOX_ACTION: &str = "open-inbox";
 /// Hides the Ask window while it is active, and otherwise shows the conversation its parameter,
 /// the [`SummonContext`] of the window in focus, calls for, once the activation that follows
 /// presents it.
@@ -66,9 +66,7 @@ pub(crate) struct Launch {
     pub role: WindowRole,
     pub port: ConfiguredServerPort,
     pub profile: Option<String>,
-    /// The session the session window shows once it can.
-    pub session: Option<HostSession>,
-    pub settings: bool,
+    pub target: Option<LaunchTarget>,
     /// What the window in focus showed when `mimux-gui ask toggle` ran, which the Ask window
     /// toggles with, and the windows whose context it did not read, which the Ask window logs.
     pub summon: Option<SummonRead>,
@@ -81,9 +79,11 @@ pub(crate) struct Launch {
     pub data: PathBuf,
 }
 
-enum LaunchTarget {
+#[derive(Clone)]
+pub(crate) enum LaunchTarget {
     Session(HostSession),
     Settings,
+    Inbox,
 }
 
 /// A summon of the Ask window, waiting for the activation that presents or hides it.
@@ -126,13 +126,7 @@ pub(crate) fn run(launch: Launch, mut timing: LaunchTiming) -> anyhow::Result<gl
         .build();
     let state = Rc::new(WindowState {
         role: launch.role,
-        pending_target: RefCell::new(
-            launch
-                .session
-                .clone()
-                .map(LaunchTarget::Session)
-                .or_else(|| launch.settings.then_some(LaunchTarget::Settings)),
-        ),
+        pending_target: RefCell::new(launch.target.clone()),
         // A background start shows no conversation until the first toggle.
         ask_toggle: RefCell::new((launch.role == WindowRole::Ask && !launch.background).then(
             || {
@@ -229,7 +223,7 @@ fn run_primary(
         launch.port,
         log_path.display()
     );
-    if let Some(session) = &launch.session {
+    if let Some(LaunchTarget::Session(session)) = &launch.target {
         println!(
             "Opening {session} in a new {} window for port {} once it connects.",
             launch.role.launcher_name(),
@@ -268,11 +262,6 @@ fn run_primary(
     timing.follow_shell(&link.shell);
     state.link.replace(Some(link));
     state.launch_timing.replace(Some(timing));
-    match state.pending_target.take() {
-        Some(LaunchTarget::Session(session)) => state.open_session(session),
-        Some(LaunchTarget::Settings) => state.open_settings(),
-        None => {}
-    }
     let exit_code = application.run_with_args(&[id.as_str()]);
     // Dropping the shell closes any terminal a deadline left running before the runtime stops.
     state.link.take();
@@ -459,9 +448,9 @@ pub(crate) fn expected_scale() -> FramebufferScale {
         .unwrap_or(FramebufferScale::UNSCALED)
 }
 
-/// Forwards the profile, the session, the Ask toggle, and the activation token as actions, then
-/// the activation itself; the bus delivers them in order, so the running window presents itself
-/// with this launch's token.
+/// Forwards the profile, the launch target, the Ask toggle, and the activation token as actions,
+/// then the activation itself; the bus delivers them in order, so the running window presents
+/// itself with this launch's token.
 fn raise_existing(
     application: &libadwaita::Application,
     launch: &Launch,
@@ -470,12 +459,21 @@ fn raise_existing(
         server_check::check(launch.port, Some(profile), server_check::Action::Check)?;
         application.activate_action(SELECT_PROFILE_ACTION, Some(&profile.to_variant()));
     }
-    if let Some(session) = &launch.session {
-        application.activate_action(OPEN_SESSION_ACTION, Some(&session.key().to_variant()));
-    }
-    if launch.settings {
-        application.activate_action(OPEN_SETTINGS_ACTION, None);
-    }
+    let opening = match &launch.target {
+        Some(LaunchTarget::Session(session)) => {
+            application.activate_action(OPEN_SESSION_ACTION, Some(&session.key().to_variant()));
+            format!(" to open {session}")
+        }
+        Some(LaunchTarget::Settings) => {
+            application.activate_action(OPEN_SETTINGS_ACTION, None);
+            String::new()
+        }
+        Some(LaunchTarget::Inbox) => {
+            application.activate_action(OPEN_INBOX_ACTION, None);
+            String::from(" to show the inbox")
+        }
+        None => String::new(),
+    };
     if let Some(read) = &launch.summon {
         for warning in &read.skipped {
             application.activate_action(SUMMON_WARNING_ACTION, Some(&warning.to_variant()));
@@ -488,10 +486,6 @@ fn raise_existing(
         application.activate_action(ACTIVATION_TOKEN_ACTION, Some(&token.as_ref().to_variant()));
     }
     let exit_code = application.run_with_args(&[glib::prgname().unwrap_or_default()]);
-    let opening = launch
-        .session
-        .as_ref()
-        .map_or_default(|session| format!(" to open {session}"));
     let verb = if launch.summon.is_some() {
         "Toggled"
     } else {
@@ -569,7 +563,7 @@ fn install_actions(application: &libadwaita::Application, state: &Rc<WindowState
             match HostSession::from_key(key) {
                 Some(session) => {
                     eprintln!("opening session `{session}` on request");
-                    state.open_session(session);
+                    state.open_target(LaunchTarget::Session(session));
                 }
                 None => eprintln!("ignored opening `{key}`, which names no session"),
             }
@@ -579,9 +573,18 @@ fn install_actions(application: &libadwaita::Application, state: &Rc<WindowState
     open_settings.connect_activate(glib::clone!(
         #[strong]
         state,
-        move |_, _| state.open_settings()
+        move |_, _| state.open_target(LaunchTarget::Settings)
     ));
     application.add_action(&open_settings);
+    if state.role == WindowRole::Quake {
+        let inbox = gio::SimpleAction::new(OPEN_INBOX_ACTION, None);
+        inbox.connect_activate(glib::clone!(
+            #[strong]
+            state,
+            move |_, _| state.open_target(LaunchTarget::Inbox)
+        ));
+        application.add_action(&inbox);
+    }
     if state.role == WindowRole::Ask {
         application.add_action(&ask_toggle_action(state));
         application.add_action(&summon_warning_action());
@@ -651,31 +654,15 @@ fn ask_toggle_action(state: &Rc<WindowState>) -> gio::SimpleAction {
 }
 
 impl WindowState {
-    fn open_settings(&self) {
-        let window = self.window.borrow().clone();
-        if let Some(window) = window {
-            window.open_settings();
-        } else if let Some(link) = self.link.borrow_mut().as_mut() {
-            link.shell.open_settings_when_connected();
-        } else {
-            self.pending_target.replace(Some(LaunchTarget::Settings));
-        }
-    }
-
-    /// Shows `session` once the desktop connected, through the window or, before the first
-    /// activation built it, its shell.
-    fn open_session(&self, session: HostSession) {
-        let window = self.window.borrow().clone();
-        if let Some(window) = window {
-            window.open_session_when_connected(session);
+    fn open_target(&self, target: LaunchTarget) {
+        let Some(window) = self.window.borrow().clone() else {
+            self.pending_target.replace(Some(target));
             return;
-        }
-        match self.link.borrow_mut().as_mut() {
-            Some(link) => link.shell.open_session_when_connected(session),
-            None => {
-                self.pending_target
-                    .replace(Some(LaunchTarget::Session(session)));
-            }
+        };
+        match target {
+            LaunchTarget::Session(session) => window.open_session_when_connected(session),
+            LaunchTarget::Settings => window.open_settings(),
+            LaunchTarget::Inbox => window.open_inbox(),
         }
     }
 }
@@ -729,6 +716,9 @@ fn build_window(
         window.attach_quake_bus(bus);
     }
     state.window.replace(Some(Rc::clone(&window)));
+    if let Some(target) = state.pending_target.take() {
+        state.open_target(target);
+    }
     Some(window)
 }
 

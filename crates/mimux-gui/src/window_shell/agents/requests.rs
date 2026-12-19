@@ -124,7 +124,7 @@ pub(super) enum Pending {
     Answer(AgentKey),
     Open {
         session: HostSession,
-        needs_owner: bool,
+        on_tour: bool,
     },
     Reveal(AppItemKey),
     /// The review shown while the server saves it.
@@ -211,7 +211,7 @@ impl AgentsPanel {
     pub fn open(&mut self, session: HostSession) -> AgentRequest {
         self.request(
             Pending::Open {
-                needs_owner: self.waiting_sessions().contains(&session),
+                on_tour: self.tour_sessions().contains(&session),
                 session: session.clone(),
             },
             AgentRequestKind::Open(session),

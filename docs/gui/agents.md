@@ -65,7 +65,7 @@ The [panel model](../../crates/mimux-gui/src/window_shell/agents.rs) sorts and l
 
 When an Agents row or [`mimux-gui open`](launch.md) takes you from one session tab to another that needs you, **← Back to ‹tab›** returns to the original tab. Back remembers where you started as you visit more pending sessions, even if you reorder the tabs. Switching tabs yourself or closing the original tab ends the visit.
 
-**Next →** opens the next distinct session in inbox order, wrapping to the first. Agents sharing a tab, including scratch companions, count once. Sessions with the same name on different hosts count separately. The position and total refer to these tabs.
+**Next →** opens the next distinct session in inbox order, followed by completed turns with detected questions, wrapping to the first. Agents sharing a tab, including scratch companions, count once. Sessions with the same name on different hosts count separately. The position and total refer to these tabs.
 When the current session no longer needs you, Next starts at the first pending session. When there is nowhere else to go, Next disappears. Back stays available until you choose to leave. Resolving a wait leaves the current tab and keyboard focus in place.
 
 ## Claude and Codex usage

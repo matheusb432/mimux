@@ -2,7 +2,7 @@
 
 ## Launch
 
-`mimux-gui --help` lists its commands and options: the session window by default, `open`, `settings`, `status`, `stop`, and the `quake` and `ask` windows.
+`mimux-gui --help` lists its commands and options: the session window by default, `open`, `pending`, `settings`, `status`, `stop`, and the `quake` and `ask` windows.
 
 The session, quake, and Ask windows need a local server running tmux or herdr-core and a profile. The quake and Ask use a profile for their appearance editor.
 If the server answers but needs [setup](#finish-setup), the window guides you through it. An unknown `--profile` still reports a launch error.
@@ -29,6 +29,9 @@ A running session outside every project goes to the port's [quake window](quake.
 It raises a running window as launching again does; without one, it starts the window as `mimux-gui` does, which shows the session once it has restored its saved tabs, and keeps running as that window.
 It takes no `--profile`; [the launch](../../crates/mimux-gui/src/application.rs) forwards the session to the running window.
 `mimux-gui quake open SESSION` does the same for the port's [quake window](quake.md#quake-window) and adds the session to the quake's tab list.
+
+`mimux-gui pending` opens the next pending session as `open` does, starting with the first when the focused tab has no pending agent. It reads the server even when neither window is open. With no pending sessions it leaves the desktop as it was.
+`mimux-gui quake inbox` brings up the quake and opens its [needs-you inbox](quake.md#needs-you-inbox) when there is something to show.
 
 `mimux-gui status` also prints the window's process id, `mimux-gui stop` succeeds when no window runs, and neither opens a display.
 `mimux-gui quake`, `mimux-gui quake status`, and `mimux-gui quake stop` do the same for the port's [quake window](quake.md#quake-window), and `mimux-gui ask`, `mimux-gui ask status`, and `mimux-gui ask stop` for its [Ask window](ask.md#ask-window).

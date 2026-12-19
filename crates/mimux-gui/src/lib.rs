@@ -3,6 +3,7 @@
 
 pub mod appearance_choices;
 pub mod appearance_panel;
+pub mod appearance_texture;
 pub mod ask;
 pub mod atomic_write;
 pub mod catalog_editor_keys;

@@ -85,6 +85,42 @@ fn sessions(rows: &[AgentRowView]) -> Vec<String> {
     rows.iter().map(|row| row.session.key()).collect()
 }
 
+#[test]
+fn pending_cycles_host_tabs_then_completed_questions_and_wraps() {
+    use mimux_models::agents::{AgentTurnQuestion, AgentTurnQuestions};
+
+    let mut review = agent(
+        "elm",
+        AgentActivity::Done(Some(AgentTurnEnding::Answered)),
+        3,
+    );
+    review.turn_questions =
+        AgentTurnQuestions::from_detected(vec![AgentTurnQuestion::Open(text("Which release?"))]);
+    let remote = RemoteHostAgents {
+        connection: mimux_models::RemoteHostConnection::default(),
+        host: host("ridge"),
+        observation: RemoteHostAgentsObservation::Observed(
+            AgentStatuses::try_new(vec![agent("oak", question(false), 2)]).unwrap(),
+        ),
+    };
+    let panel = panel(
+        vec![
+            review,
+            agent("scratch-oak", question(false), 1),
+            agent("oak", failed(), 4),
+        ],
+        vec![remote],
+    );
+    let next = |focused: Option<HostSession>| panel.next_pending_session(focused.as_ref());
+    let ridge = HostSession::remote(host("ridge"), session_name("oak"));
+    assert_eq!(next(None), Some(local("oak")));
+    assert_eq!(next(Some(local("ash"))), Some(local("oak")));
+    assert_eq!(next(Some(local("oak"))), Some(ridge.clone()));
+    assert_eq!(next(Some(ridge)), Some(local("elm")));
+    assert_eq!(next(Some(local("elm"))), Some(local("oak")));
+    assert_eq!(AgentsPanel::default().next_pending_session(None), None);
+}
+
 /// The needs-you zone's agents, without the apps' items among them.
 fn needing(view: &AgentsPanelView) -> Vec<AgentRowView> {
     view.needing_owner

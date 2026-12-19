@@ -41,6 +41,9 @@ pub(crate) enum Command {
     /// tab, reattaches a stopped one, or opens it, adding its project to the profile. Raises the
     /// running window, or starts one that opens the session once it restored its tabs.
     Open(OpenArguments),
+    /// Opens the next distinct agent tab needing you, as `open` does. Starts with the first
+    /// when no pending tab has focus. Leaves the windows alone when none needs you.
+    Pending,
     /// Opens the Settings tab in the main window.
     Settings,
     /// Opens the quake window for the port, a drop-down terminal with its own sessions that
@@ -508,6 +511,8 @@ pub(crate) struct QuakeArguments {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum QuakeCommand {
+    /// Starts or raises the quake and opens its needs-you inbox when it has entries.
+    Inbox,
     /// Reports whether the quake window for the port is running.
     Status,
     /// Closes the quake window for the port and waits until it exits.

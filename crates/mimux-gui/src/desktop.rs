@@ -47,6 +47,7 @@ use mimux_models::{
     terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::ghostty::State;
+pub use server_updates::pending_session;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,

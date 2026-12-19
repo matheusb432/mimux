@@ -125,6 +125,18 @@ impl AgentsPanel {
         self.observed
     }
 
+    pub(crate) fn next_pending_session(
+        &self,
+        focused: Option<&HostSession>,
+    ) -> Option<HostSession> {
+        let sessions = self.tour_sessions();
+        focused
+            .and_then(|tab| sessions.iter().position(|session| session == tab))
+            .and_then(|index| sessions.get(index + 1))
+            .or_else(|| sessions.first())
+            .cloned()
+    }
+
     pub(super) fn remote_agents(&self) -> &[mimux_models::agents::RemoteHostAgents] {
         &self.snapshot.remote_hosts
     }

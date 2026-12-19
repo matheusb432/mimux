@@ -1,8 +1,8 @@
 use mimux_models::{
     RemoteHostConnection,
     agents::{
-        AgentActivity, AgentPending, AgentStatus, AgentText, AgentsSnapshot, RemoteHostAgents,
-        RemoteHostAgentsObservation,
+        AgentActivity, AgentPending, AgentStatus, AgentText, AgentTurnEnding, AgentTurnQuestion,
+        AgentTurnQuestions, AgentsSnapshot, RemoteHostAgents, RemoteHostAgentsObservation,
     },
 };
 
@@ -106,6 +106,35 @@ fn next_wraps_in_inbox_order_counting_companions_once_and_hosts_separately() {
         Some(window.session("quill"))
     );
     assert!(window.shell.agent_tour().unwrap().next.is_none());
+}
+
+#[test]
+fn the_tour_visits_completed_questions_after_waits_without_repeating_a_tab() {
+    let mut window = window_with_tabs(&["work", "atlas", "quill"]);
+    let review = |name| AgentStatus {
+        activity: AgentActivity::Done(Some(AgentTurnEnding::Answered)),
+        turn_questions: AgentTurnQuestions::from_detected(vec![AgentTurnQuestion::Open(
+            AgentText::from_text("Which release?").unwrap(),
+        )]),
+        ..agent_status(name)
+    };
+    observe(
+        &mut window,
+        vec![
+            review("quill"),
+            review("scratch-atlas"),
+            waiting("atlas", 1),
+        ],
+    );
+    window.shell.open_agent_session(local("atlas"));
+    let tour = window.shell.agent_tour().unwrap();
+    assert_eq!((tour.position, tour.count), (Some(1), 2));
+    window.shell.agent_tour_command(AgentTourCommand::Next);
+    let tour = window.shell.agent_tour().unwrap();
+    assert_eq!(tour.position, Some(2));
+    assert_eq!(tour.next, Some(local("atlas")));
+    window.shell.agent_tour_command(AgentTourCommand::Back);
+    assert_eq!(window.row(), ["*work", "atlas", "quill"]);
 }
 
 #[test]

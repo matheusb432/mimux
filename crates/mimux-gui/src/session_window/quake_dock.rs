@@ -2,16 +2,22 @@
 //! the inner edge that resizes the window, whose new size the extension remembers per monitor.
 //! [Presenting](super::lifecycle) goes through the extension.
 
-use std::rc::{Rc, Weak};
+use std::{
+    rc::{Rc, Weak},
+    time::{Duration, Instant},
+};
 
-use gtk4::{gdk, prelude::*};
+use gtk4::{gdk, glib, prelude::*};
 use mimux_gui::{
     quake::{
         attention::AttentionAnswer,
         dock::SummonReason,
         dock_bus::{QuakeDockBus, QuakeWindowLink},
     },
-    window_shell::agents::desk_attention::{DeskAttentionId, DeskAttentionRefusal},
+    window_shell::agents::{
+        desk_attention::{DeskAttentionId, DeskAttentionRefusal},
+        inbox::InboxCommand,
+    },
 };
 use mimux_models::quake::placement::QuakeEdge;
 
@@ -19,18 +25,20 @@ use super::SessionWindow;
 
 /// How far into the window the resize handle on its inner edge reaches.
 const RESIZE_HANDLE_PX: i32 = 6;
+const INBOX_STARTUP_WAIT: Duration = Duration::from_secs(3);
 
 /// Answers the extension's calls for the quake window.
 struct DockedWindow(Weak<SessionWindow>);
 
 impl QuakeWindowLink for DockedWindow {
-    /// The waiting-agent shortcut lands on the agent that waited longest, as the window's own
-    /// chord does; any other summon shows where the quake was.
     fn summoned(&self, reason: SummonReason) {
-        if reason == SummonReason::WaitingAgent
-            && let Some(session) = self.0.upgrade()
-        {
-            session.jump_to_waiting_agent();
+        let Some(session) = self.0.upgrade() else {
+            return;
+        };
+        match reason {
+            SummonReason::WaitingAgent => session.jump_to_waiting_agent(),
+            SummonReason::Inbox => session.open_inbox(),
+            SummonReason::Request | SummonReason::Toggle => {}
         }
     }
 
@@ -54,6 +62,48 @@ impl QuakeWindowLink for DockedWindow {
 }
 
 impl SessionWindow {
+    /// On a cold launch the window can appear before its agents and app items arrive.
+    pub(crate) fn open_inbox(self: &Rc<Self>) {
+        if self.show_inbox_if_ready() || self.shell.borrow().desk_attention().available {
+            return;
+        }
+        let session = Rc::downgrade(self);
+        let deadline = Instant::now() + INBOX_STARTUP_WAIT;
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            if Instant::now() >= deadline
+                || session
+                    .upgrade()
+                    .is_none_or(|window| window.show_inbox_if_ready())
+            {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    fn show_inbox_if_ready(&self) -> bool {
+        let shell = self.shell.borrow();
+        if shell.server_lost() || shell.is_closing() {
+            return true;
+        }
+        let Some(strip) = shell.agents_inbox_strip() else {
+            return false;
+        };
+        drop(shell);
+        self.close_quake_list();
+        if !strip.open {
+            self.shell
+                .borrow_mut()
+                .agents_inbox_command(InboxCommand::Toggle);
+        }
+        self.refresh();
+        if let Some(sheet) = &self.inbox {
+            sheet.focus();
+        }
+        true
+    }
+
     /// Serves the quake's dock for this window and adds the resize handle on its inner edge.
     pub(crate) fn attach_quake_bus(self: &Rc<Self>, bus: Rc<QuakeDockBus>) {
         bus.set_window(self.window.id(), Rc::new(DockedWindow(Rc::downgrade(self))));

@@ -1,6 +1,7 @@
 use mimux_models::agents::{
     AgentActivity, AgentFailure, AgentPending, AgentQuestion, AgentQuestions, AgentStatus,
-    AgentStatuses, AgentStep, AgentText, AgentToolName, AgentTypedAnswer, AgentsSnapshot,
+    AgentStatuses, AgentStep, AgentText, AgentToolName, AgentTurnEnding, AgentTurnQuestion,
+    AgentTurnQuestionOptions, AgentTurnQuestions, AgentTypedAnswer, AgentsSnapshot,
 };
 
 use super::*;
@@ -273,15 +274,92 @@ fn a_typed_answer_offers_no_answers_and_points_to_its_terminal() {
 }
 
 #[test]
+fn completed_questions_open_without_waiting_and_leave_on_close_or_a_new_turn() {
+    let done = AgentActivity::Done(Some(AgentTurnEnding::Answered));
+    let questions = AgentTurnQuestions::from_detected(vec![
+        AgentTurnQuestion::Choice {
+            text: text("Which store?"),
+            options: AgentTurnQuestionOptions::try_new(vec![text("SQLite"), text("Files")])
+                .unwrap(),
+        },
+        AgentTurnQuestion::Open(text("How long should we keep it?")),
+    ]);
+    let quill = AgentStatus {
+        turn_questions: questions.clone(),
+        ..agent("quill", done.clone(), 10)
+    };
+    let mut window = quake(vec![
+        agent("atlas", done, 5),
+        quill.clone(),
+        AgentStatus {
+            turn_questions: questions,
+            ..agent(
+                "lumen",
+                AgentActivity::Done(Some(AgentTurnEnding::Aborted)),
+                8,
+            )
+        },
+    ]);
+    let attention = window.shell.desk_attention();
+    assert!(attention.entries.is_empty());
+    assert_eq!(attention.mark, None);
+    assert!(window.shell.agents_inbox_strip().is_none());
+    assert_eq!(attention.reviews.len(), 1);
+    let review = &attention.reviews[0];
+    assert_eq!(review.kind, DeskAttentionKind::Review);
+    assert_eq!(review.revision, quill.activity_revision);
+    assert_eq!(
+        review.detail,
+        "Which store?\n• SQLite\n• Files\nHow long should we keep it?"
+    );
+    assert!(review.answers.is_empty());
+    assert!(!review.answer_typed);
+    assert_eq!(
+        window
+            .shell
+            .answer_desk_attention(&review.id, review.revision, AgentAnswer::Option(0)),
+        Err(DeskAttentionRefusal::NotOffered)
+    );
+    assert!(answers(&mut window).is_empty());
+    assert_eq!(window.shell.show_desk_attention(&review.id), Ok(()));
+    let shown = window.shell.tabs.shown_in_row().unwrap();
+    let tab = window.shell.tabs.session(shown).unwrap();
+    assert_eq!(tab.session().key(), "quill");
+
+    let key = AgentKey {
+        host: None,
+        thread: quill.thread.clone(),
+    };
+    window.shell.close_agent_thread(&key, review.revision);
+    assert!(window.shell.desk_attention().reviews.is_empty());
+    assert_eq!(
+        window.shell.show_desk_attention(&review.id),
+        Err(DeskAttentionRefusal::Absent)
+    );
+    window.shell.handle(ShellCommand::Agents(AgentsSnapshot {
+        local: AgentStatuses::try_new(vec![AgentStatus {
+            activity_revision: AgentActivityRevision::new(4),
+            activity: AgentActivity::Working,
+            ..quill
+        }])
+        .unwrap(),
+        remote_hosts: Vec::new(),
+    }));
+    assert!(window.shell.desk_attention().reviews.is_empty());
+}
+
+#[test]
 fn showing_an_entry_closes_the_sheet_and_shows_its_session() {
     let mut window = quake(vec![
         agent("atlas", permission(), 10),
         agent("quill", question(), 20),
     ]);
     window.shell.agents_inbox_command(InboxCommand::Toggle);
+    assert!(window.shell.desk_attention().inbox_open);
     let quill = id(&window, "quill");
     assert_eq!(window.shell.show_desk_attention(&quill), Ok(()));
     assert!(!window.shell.agents_inbox_strip().unwrap().open);
+    assert!(!window.shell.desk_attention().inbox_open);
     let shown = window
         .shell
         .tabs

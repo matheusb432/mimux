@@ -6,13 +6,14 @@
 use gtk4::glib::{self, VariantDict, prelude::*};
 use mimux_models::agents::{AgentActivityRevision, AgentAnswer, SessionMark};
 
-use crate::window_shell::agents::desk_attention::{
-    DeskAttention, DeskAttentionEntry, DeskAttentionId, DeskAttentionKind,
+use crate::{
+    appearance_texture::ColoredIcon,
+    window_shell::agents::desk_attention::{
+        DeskAttention, DeskAttentionEntry, DeskAttentionId, DeskAttentionKind,
+    },
 };
 
-/// The `Attention` property: `a{sv}` with `mark`, `needs-owner`, `failed`, or empty while
-/// nothing needs the owner, `entries`, `aa{sv}` in the inbox's order, and `available`, false
-/// while the quake cannot say what waits, as without its server.
+/// The inbox determines the mark. Reviews travel separately so they stay quiet.
 #[must_use]
 pub fn attention_variant(attention: &DeskAttention) -> glib::Variant {
     let dict = VariantDict::new(None);
@@ -24,18 +25,22 @@ pub fn attention_variant(attention: &DeskAttention) -> glib::Variant {
             Some(SessionMark::Attention | SessionMark::Finished) | None => "",
         },
     );
-    let entries = attention.entries.iter().map(entry_variant);
-    dict.insert_value(
-        "entries",
-        &glib::Variant::array_from_iter_with_type(glib::VariantTy::VARDICT, entries),
-    );
+    for (key, entries) in [
+        ("entries", &attention.entries),
+        ("reviews", &attention.reviews),
+    ] {
+        let values = entries.iter().map(entry_variant);
+        dict.insert_value(
+            key,
+            &glib::Variant::array_from_iter_with_type(glib::VariantTy::VARDICT, values),
+        );
+    }
+    dict.insert("inbox-open", attention.inbox_open);
     dict.insert("available", attention.available);
     dict.end()
 }
 
-/// One entry: `id`, `revision`, `session`, a companion’s `tab-session`, `host` (empty on this
-/// machine), `maker`, `title`, `kind` (`permission`, `question`, or `failed`), `detail`, `since-ms`
-/// since the Unix epoch, `answers` as `a(ss)` of an answer's key and label, and `answer-typed`.
+/// Both lists use the same entry format. The optional icon is a PNG byte array.
 fn entry_variant(entry: &DeskAttentionEntry) -> glib::Variant {
     let dict = VariantDict::new(None);
     dict.insert("id", entry.id.as_str());
@@ -52,6 +57,11 @@ fn entry_variant(entry: &DeskAttentionEntry) -> glib::Variant {
             .map_or_else(String::new, |host| host.as_ref().to_owned()),
     );
     dict.insert("maker", entry.harness.agent_name());
+    dict.insert("project-color", entry.project.color().to_string());
+    let icon = ColoredIcon::from_project(entry.project.icon(), entry.project.color());
+    if let Some(png) = icon.desktop_png() {
+        dict.insert_value("project-icon", &glib::Variant::from_bytes::<Vec<u8>>(&png));
+    }
     dict.insert("title", entry.title.as_str());
     dict.insert(
         "kind",
@@ -59,6 +69,7 @@ fn entry_variant(entry: &DeskAttentionEntry) -> glib::Variant {
             DeskAttentionKind::Permission => "permission",
             DeskAttentionKind::Question => "question",
             DeskAttentionKind::Failed => "failed",
+            DeskAttentionKind::Review => "review",
         },
     );
     dict.insert("detail", entry.detail.as_str());
@@ -158,7 +169,7 @@ fn entry_id(dict: &VariantDict) -> Result<DeskAttentionId, AttentionRequestError
 #[cfg(test)]
 mod tests {
     use mimux_models::{
-        HostSession, RemoteHost, SessionName,
+        HostSession, ProjectAppearance, ProjectColor, ProjectIcon, RemoteHost, SessionName,
         agents::{AgentHarness, AgentTime},
     };
 
@@ -177,30 +188,39 @@ mod tests {
         }
     }
 
+    fn permission_entry() -> DeskAttentionEntry {
+        DeskAttentionEntry {
+            id: DeskAttentionId::from_request("gus/claude/c-1".to_owned()).unwrap(),
+            revision: AgentActivityRevision::new(7),
+            session: HostSession::remote(
+                RemoteHost::try_new("gus".to_owned()).unwrap(),
+                SessionName::try_new("scratch-work".to_owned()).unwrap(),
+            ),
+            harness: AgentHarness::ClaudeCode,
+            project: ProjectAppearance::with_color_override(
+                ProjectIcon::try_new("folder-git-2".to_owned()).unwrap(),
+                ProjectColor::from_rgb(0x4f, 0xc1, 0xb0),
+            ),
+            title: "Refactor".to_owned(),
+            kind: DeskAttentionKind::Permission,
+            detail: "just test".to_owned(),
+            since: AgentTime::from_unix_micros(5_000_123),
+            answers: vec![
+                choice("Allow once", AgentAnswer::AllowOnce),
+                choice("Deny", AgentAnswer::Deny),
+            ],
+            answer_typed: false,
+        }
+    }
+
     #[test]
     fn the_property_lists_each_entry_with_its_answers_and_mark() {
-        let id = DeskAttentionId::from_request("gus/claude/c-1".to_owned()).unwrap();
         let attention = DeskAttention {
             mark: Some(SessionMark::NeedsOwner),
-            entries: vec![DeskAttentionEntry {
-                id: id.clone(),
-                revision: AgentActivityRevision::new(7),
-                session: HostSession::remote(
-                    RemoteHost::try_new("gus".to_owned()).unwrap(),
-                    SessionName::try_new("scratch-work".to_owned()).unwrap(),
-                ),
-                harness: AgentHarness::ClaudeCode,
-                title: "Refactor".to_owned(),
-                kind: DeskAttentionKind::Permission,
-                detail: "just test".to_owned(),
-                since: AgentTime::from_unix_micros(5_000_123),
-                answers: vec![
-                    choice("Allow once", AgentAnswer::AllowOnce),
-                    choice("Deny", AgentAnswer::Deny),
-                ],
-                answer_typed: false,
-            }],
+            entries: vec![permission_entry()],
             available: true,
+            inbox_open: true,
+            reviews: Vec::new(),
         };
         let variant = attention_variant(&attention);
         assert_eq!(variant.type_().as_str(), "a{sv}");
@@ -242,10 +262,53 @@ mod tests {
             ])
         );
         assert_eq!(entry.lookup::<bool>("answer-typed").unwrap(), Some(false));
+        assert_eq!(dict.lookup::<bool>("inbox-open").unwrap(), Some(true));
         assert_eq!(dict.lookup::<bool>("available").unwrap(), Some(true));
         let empty = VariantDict::new(Some(&attention_variant(&DeskAttention::default())));
         assert_eq!(empty.lookup::<String>("mark").unwrap().as_deref(), Some(""));
         assert_eq!(empty.lookup::<bool>("available").unwrap(), Some(false));
+    }
+
+    #[test]
+    fn reviews_have_the_same_project_icon_and_color_as_inbox_entries() {
+        let attention = DeskAttention {
+            mark: Some(SessionMark::NeedsOwner),
+            entries: vec![permission_entry()],
+            reviews: vec![DeskAttentionEntry {
+                id: DeskAttentionId::from_request("gus/claude/c-2".to_owned()).unwrap(),
+                kind: DeskAttentionKind::Review,
+                answers: Vec::new(),
+                detail: "Which release?".to_owned(),
+                ..permission_entry()
+            }],
+            available: true,
+            inbox_open: false,
+        };
+        let dict = VariantDict::new(Some(&attention_variant(&attention)));
+        let first = |list| {
+            let entries = dict.lookup_value(list, None).unwrap();
+            assert_eq!(entries.type_().as_str(), "aa{sv}");
+            VariantDict::new(Some(&entries.child_value(0)))
+        };
+        let entry = first("entries");
+        let review = first("reviews");
+        assert_eq!(
+            review.lookup::<String>("kind").unwrap().as_deref(),
+            Some("review")
+        );
+        assert_eq!(
+            entry.lookup::<String>("project-color").unwrap().as_deref(),
+            Some("#4fc1b0")
+        );
+        let icon = entry.lookup_value("project-icon", None).unwrap();
+        let png = resvg::tiny_skia::Pixmap::decode_png(icon.fixed_array::<u8>().unwrap()).unwrap();
+        assert_eq!((png.width(), png.height()), (32, 32));
+        assert!(
+            png.data()
+                .chunks_exact(4)
+                .any(|pixel| pixel == [0x4f, 0xc1, 0xb0, 255])
+        );
+        assert_eq!(review.lookup_value("project-icon", None).unwrap(), icon);
     }
 
     #[test]

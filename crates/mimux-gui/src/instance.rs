@@ -1,6 +1,6 @@
 //! Inspects and stops a running window through its `GApplication` name on the session bus, without
-//! opening a display, reads which window has focus for the Ask window, and launches the port's
-//! quake window to show a session.
+//! opening a display, reads which window has focus for Ask and pending sessions, and launches
+//! the port's quake window to show a session.
 
 use std::{
     collections::HashMap,
@@ -9,7 +9,11 @@ use std::{
 
 use anyhow::Context as _;
 use gtk4::{gdk, gio, glib, prelude::*};
-use mimux_gui::summon_context::{SummonContext, SummonContextError};
+use mimux_gui::{
+    desktop,
+    server_access::ServerAccess,
+    summon_context::{SummonContext, SummonContextError},
+};
 use mimux_models::{HostSession, connections::ConfiguredServerPort};
 
 use crate::{
@@ -82,7 +86,7 @@ pub(crate) fn stop(kind: WindowKind, port: ConfiguredServerPort) -> anyhow::Resu
     Ok(())
 }
 
-/// What `mimux-gui ask toggle` read of the port's windows.
+/// What a shortcut read of the port's windows.
 pub(crate) struct SummonRead {
     /// The context of the session or quake window that has focus; the default, naming no tab,
     /// when neither runs with focus.
@@ -127,6 +131,20 @@ pub(crate) fn summon_context(port: ConfiguredServerPort) -> anyhow::Result<Summo
         context: SummonContext::default(),
         skipped,
     })
+}
+
+/// Reads the same agents and thread history as the quake, even when no window runs.
+pub(crate) fn pending_session(port: ConfiguredServerPort) -> anyhow::Result<Option<HostSession>> {
+    let focused = summon_context(port)?.context.tab;
+    let access = ServerAccess::for_port(port)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("starting the connection runtime")?;
+    runtime.block_on(desktop::pending_session(
+        &access,
+        focused.as_ref().map(|tab| &tab.session),
+    ))
 }
 
 /// Why a window's `context` action was not read.

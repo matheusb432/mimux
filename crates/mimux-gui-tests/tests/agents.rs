@@ -88,6 +88,12 @@ async fn a_waiting_agent_shows_as_a_card_takes_its_answer_and_opens_its_tab() {
     let alpha = local("alpha");
     assert_eq!(row.session, alpha);
     assert_eq!(
+        mimux_gui::desktop::pending_session(&fixture.access, None)
+            .await
+            .unwrap(),
+        Some(alpha.clone())
+    );
+    assert_eq!(
         mark(&fixture.window.shell, &alpha),
         Some(SessionMark::NeedsOwner)
     );
@@ -121,6 +127,12 @@ async fn a_waiting_agent_shows_as_a_card_takes_its_answer_and_opens_its_tab() {
         fixture.tmux_calls()
     );
     assert_eq!(mark(&fixture.window.shell, &alpha), None);
+    assert_eq!(
+        mimux_gui::desktop::pending_session(&fixture.access, Some(&alpha))
+            .await
+            .unwrap(),
+        None
+    );
 
     let shell = &mut fixture.window.shell;
     let beta = tab(shell, "beta").unwrap();

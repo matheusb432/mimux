@@ -1,12 +1,10 @@
-//! Returning to the session shown before a visit to agents that need the owner.
+//! Returning to the session shown before visiting waits and completed questions.
 
 use std::collections::HashSet;
 
 use mimux_models::HostSession;
 
-use super::{
-    AgentsPanel, agent_tab_session, app_items::NeedsYouRow, current_agent_time, requests::Pending,
-};
+use super::{AgentsPanel, agent_tab_session, requests::Pending};
 use crate::window_shell::{WindowShell, tabs::NativeTabId};
 
 #[derive(Debug)]
@@ -19,7 +17,7 @@ pub(super) struct AgentTour {
 
 pub struct AgentTourView {
     pub origin: String,
-    /// One-based, absent once the shown session no longer needs the owner.
+    /// One-based, absent once the shown session has left the tour.
     pub position: Option<usize>,
     pub count: usize,
     pub next: Option<HostSession>,
@@ -32,14 +30,11 @@ pub enum AgentTourCommand {
 }
 
 impl AgentsPanel {
-    pub(super) fn waiting_sessions(&self) -> Vec<HostSession> {
+    pub(super) fn tour_sessions(&self) -> Vec<HostSession> {
         let mut seen = HashSet::new();
-        self.needs_you(current_agent_time())
+        self.attention_rows()
             .into_iter()
-            .filter_map(|row| match row {
-                NeedsYouRow::Agent(agent) => Some(agent_tab_session(agent.session)),
-                NeedsYouRow::Item(_) => None,
-            })
+            .map(|(agent, _)| agent_tab_session(agent.session))
             .filter(|session| seen.insert(session.clone()))
             .collect()
     }
@@ -56,25 +51,22 @@ impl WindowShell {
                 .pending
                 .values()
                 .find_map(|pending| match pending {
-                    Pending::Open {
-                        session,
-                        needs_owner,
-                    } if session == tab.session() => {
-                        Some(*needs_owner || self.agents.waiting_sessions().contains(session))
+                    Pending::Open { session, on_tour } if session == tab.session() => {
+                        Some(*on_tour || self.agents.tour_sessions().contains(session))
                     }
                     _ => None,
                 })
         });
-        if let Some(needs_owner) = opening {
-            self.visit_agent_tab(id, needs_owner);
+        if let Some(on_tour) = opening {
+            self.visit_agent_tab(id, on_tour);
         } else {
             self.select(id);
         }
     }
 
-    pub(super) fn visit_agent_tab(&mut self, id: NativeTabId, needs_owner: bool) {
+    pub(super) fn visit_agent_tab(&mut self, id: NativeTabId, on_tour: bool) {
         if self.capabilities.agents_panel
-            && (needs_owner || !self.agents.observed())
+            && (on_tour || !self.agents.observed())
             && let Some(shown) = self.tabs.shown_in_row()
             && self.tabs.session(shown).is_some()
             && shown != id
@@ -102,7 +94,7 @@ impl WindowShell {
             let Some(tab) = self.tabs.session(tour.visiting) else {
                 return;
             };
-            if !self.agents.waiting_sessions().contains(tab.session()) {
+            if !self.agents.tour_sessions().contains(tab.session()) {
                 return;
             }
             tour.awaiting_agents = false;
@@ -118,7 +110,7 @@ impl WindowShell {
         }
         let origin = self.tabs.session(tour.origin)?;
         let shown = self.tabs.session(tour.visiting)?.session();
-        let sessions = self.agents.waiting_sessions();
+        let sessions = self.agents.tour_sessions();
         let index = sessions.iter().position(|session| session == shown);
         let next = index
             .and_then(|index| sessions.get(index + 1))

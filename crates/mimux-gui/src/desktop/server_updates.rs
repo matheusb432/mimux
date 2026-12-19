@@ -24,8 +24,8 @@ use mimux_client::{
     streaming::{ClientStream, StreamConnection},
 };
 use mimux_models::{
-    ProfileTerminalTabs, RemoteHostSessions,
-    agents::{AgentThreadHistory, AgentsSnapshot},
+    HostSession, ProfileTerminalTabs, RemoteHostSessions,
+    agents::{AgentThreadHistory, AgentsSnapshot, RemoteHostAgentsObservation},
     apps::{AppId, AppName, items::AppFeed},
     claude_usage::ClaudeUsageSnapshot,
     terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions},
@@ -38,7 +38,9 @@ use mimux_wire::{
 use tokio::sync::{mpsc, watch};
 
 use super::client::RpcDesktopClient;
-use crate::{server_access::ServerAccess, server_link::ServerLink};
+use crate::{
+    server_access::ServerAccess, server_link::ServerLink, window_shell::agents::AgentsPanel,
+};
 
 const RECONNECT_DELAY_MIN: Duration = Duration::from_millis(500);
 const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(5);
@@ -414,6 +416,57 @@ async fn open_wanted(
     Ok(Some(connection.open(request).await?))
 }
 
+const PENDING_READ_TIMEOUT: Duration = Duration::from_secs(3);
+const REMOTE_AGENTS_WAIT: Duration = Duration::from_secs(1);
+
+/// The next tab in the agent tour, including when neither window is running.
+pub async fn pending_session(
+    access: &ServerAccess,
+    focused: Option<&HostSession>,
+) -> anyhow::Result<Option<HostSession>> {
+    let deadline = tokio::time::Instant::now() + PENDING_READ_TIMEOUT;
+    let (_, connection) = tokio::time::timeout_at(deadline, connect(access))
+        .await
+        .context("timed out connecting to the Mimux server")??;
+    let result = tokio::time::timeout_at(deadline, read_agents(&connection)).await;
+    connection.close().await;
+    let panel = result.context("timed out reading pending sessions")??;
+    Ok(panel.next_pending_session(focused))
+}
+
+async fn read_agents(connection: &StreamConnection) -> anyhow::Result<AgentsPanel> {
+    let mut agents = AgentsFollower::open(connection, AgentsInterest::AgentsAndThreads).await?;
+    let mut panel = AgentsPanel::default();
+    let mut update = agents
+        .snapshot()
+        .await?
+        .context("the agents stream closed before its first snapshot")?;
+    // The first subscriber starts remote observation. Give those hosts time to answer.
+    let deadline = tokio::time::Instant::now() + REMOTE_AGENTS_WAIT;
+    loop {
+        let (snapshot, history) = update;
+        let waiting = snapshot
+            .remote_hosts
+            .iter()
+            .any(|host| matches!(host.observation, RemoteHostAgentsObservation::Pending));
+        if let Some(history) = history {
+            panel.observe_threads(history);
+        }
+        panel.observe(snapshot);
+        if !waiting || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        let Ok(next) = tokio::time::timeout_at(deadline, agents.snapshot()).await else {
+            break;
+        };
+        let Some(next) = next? else {
+            break;
+        };
+        update = next;
+    }
+    Ok(panel)
+}
+
 /// Every agent, as changes after a first snapshot, and the thread history when the window shows
 /// it, which the server sends whole in its first response and again whenever it changes.
 struct AgentsFollower {
@@ -451,26 +504,33 @@ impl AgentsFollower {
         if let Some(snapshot) = self.pending.take() {
             return Ok(ServerUpdate::Agents(snapshot));
         }
-        loop {
-            let Some(stream) = self.stream.as_mut() else {
-                return std::future::pending().await;
-            };
-            // A server without agents closes the stream; the other streams still follow it.
-            let Some(mut response) = stream.message::<pb::WatchAgentsResponse>().await? else {
-                self.stream = None;
-                continue;
-            };
-            let history = response.threads.take().and_then(decode_thread_history);
-            let snapshot = follow_agents(self.followed.as_ref(), response)?;
-            self.followed = Some(snapshot.clone());
-            return Ok(match history {
-                Some(history) => {
-                    self.pending = Some(snapshot);
-                    ServerUpdate::AgentThreads(history)
-                }
-                None => ServerUpdate::Agents(snapshot),
-            });
-        }
+        let Some((snapshot, history)) = self.snapshot().await? else {
+            return std::future::pending().await;
+        };
+        Ok(match history {
+            Some(history) => {
+                self.pending = Some(snapshot);
+                ServerUpdate::AgentThreads(history)
+            }
+            None => ServerUpdate::Agents(snapshot),
+        })
+    }
+
+    async fn snapshot(
+        &mut self,
+    ) -> anyhow::Result<Option<(AgentsSnapshot, Option<AgentThreadHistory>)>> {
+        let Some(stream) = self.stream.as_mut() else {
+            return Ok(None);
+        };
+        // A server without agents closes the stream. The other streams still follow it.
+        let Some(mut response) = stream.message::<pb::WatchAgentsResponse>().await? else {
+            self.stream = None;
+            return Ok(None);
+        };
+        let history = response.threads.take().and_then(decode_thread_history);
+        let snapshot = follow_agents(self.followed.as_ref(), response)?;
+        self.followed = Some(snapshot.clone());
+        Ok(Some((snapshot, history)))
     }
 }
 
