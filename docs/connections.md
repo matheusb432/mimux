@@ -1,5 +1,7 @@
 # Connect a phone to Mimux
 
+Before pairing, read the [security model](security-model.md). A paired phone can run commands as you and access the other computers in your joined workspace.
+
 After installing Mimux, run:
 
 ```sh
@@ -12,7 +14,7 @@ A running server keeps its startup name. To change it when `connect` rejects a d
 
 For phone access, use the Tailscale HTTPS address or [your own HTTPS address](#your-own-https-address). Follow [Tailscale setup](tailscale-access.md), then choose Pair a device in Connections. Allow the WebTransport UDP port on the computer when its firewall filters Tailscale traffic, as described [below](#webtransport-streams).
 
-Open the HTTPS address on your phone, add Mimux to the Home Screen, then pair from the new icon. The installed app has its own storage, so it pairs separately from the browser. The mobile browser shows installation instructions first and offers the option to continue in the browser. On iPhone, see [Apple's steps for Share, Add to Home Screen, and Open as Web App](https://support.apple.com/guide/iphone/iphea86e5236/ios).
+Open the HTTPS address on your phone, add Mimux to the Home Screen, then pair from the new icon. The installed app has its own storage, so it pairs separately from the browser. The mobile browser shows installation instructions first and offers the option to continue in the browser. On iPhone, see [Apple's steps for Share, Add to Home Screen, and Open as Web App](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/ios).
 
 If you opened a pairing link or QR code, the instructions show the code and a **Copy code** button. Continuing in the browser uses up the code. Run `mimux pair` for a fresh code for the installed app.
 
@@ -20,7 +22,7 @@ The pairing form's **Paste code** button accepts a six-digit code or a pairing l
 
 ## Addresses and trust
 
-Mimux serves phones through Tailscale Serve or a configured HTTPS proxy. A paired device can use your terminals and access your files. Keep your pairing codes private and revoke devices you no longer use. If you paired over unencrypted LAN HTTP, pair again at the HTTPS address. Update each computer in a shared workspace so they all reject credentials from LAN HTTP.
+Mimux serves phones through Tailscale Serve or a configured HTTPS proxy. Keep your pairing codes private and revoke devices you no longer use. If you paired over unencrypted LAN HTTP, pair again at the HTTPS address. Update each computer in a shared workspace so they all reject credentials from LAN HTTP.
 
 The local HTTP listener runs on loopback. It accepts loopback and localhost names, the configured proxy host and port, and the computer's Tailscale name while Tailscale access is on. This prevents a website from gaining access by pointing its own domain at this computer. Workspace access requires a credential on each route.
 
