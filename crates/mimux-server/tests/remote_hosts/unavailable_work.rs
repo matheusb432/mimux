@@ -20,9 +20,8 @@ use crate::support;
 
 /// Bounds a refusal decided from the server's own listing, far below an `ssh` connect timeout.
 const REFUSAL_WAIT_MAX: Duration = Duration::from_secs(3);
-/// Covers the spacing of the attempts a refusal requests, far below the two minutes Tailscale's
-/// word that the machine is gone holds off `ssh` attempts otherwise.
-const REQUESTED_ATTEMPT_WAIT_MAX: Duration = Duration::from_secs(10);
+/// Longer than the shortened request spacing and shorter than the automatic retry.
+const REQUESTED_ATTEMPT_WAIT_MAX: Duration = Duration::from_secs(3);
 
 /// Work the tests ask of `notebook` through the server.
 #[derive(Clone, Copy, Debug)]
@@ -153,7 +152,7 @@ async fn work_on_a_host_held_as_asleep_is_refused_at_once_naming_it_and_has_the_
     let fixture = remote_fixture_with_tailnet(
         &["alpha"],
         Some("ssh: connect to host notebook-node port 22: Connection timed out\n"),
-        support::RemoteHostTimerDivisor::WHOLE,
+        support::RemoteHostTimerDivisor(10),
         Some(&tailnet_status(false, &gone_at.to_string(), "")),
     )
     .await;

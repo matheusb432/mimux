@@ -28,11 +28,7 @@ impl TestDatabase {
 async fn database() -> TestDatabase {
     let directory = tempfile::tempdir().unwrap();
     let path = mimux_infra::db::database_path_in(directory.path());
-    let migration_pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
-    mimux_infra::db::migrate_database(&path, &migration_pool)
-        .await
-        .unwrap();
-    migration_pool.close().await;
+    crate::support::database::prepare(&path);
     let pool = mimux_infra::db::build_runtime_pool(&path).await.unwrap();
     let database = TestDatabase {
         pool,

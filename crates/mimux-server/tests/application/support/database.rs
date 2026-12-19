@@ -12,6 +12,7 @@ impl TestDatabase {
     pub(crate) async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let database_path = mimux_infra::db::database_path_in(directory.path());
+        crate::support::database::prepare(&database_path);
         let pool = mimux_infra::db::build_runtime_pool(&database_path)
             .await
             .unwrap();

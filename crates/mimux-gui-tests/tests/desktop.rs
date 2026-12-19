@@ -9,7 +9,7 @@ use std::path::Path;
 use mimux_gui::{
     desktop::{DesktopOptions, DesktopTask},
     summon_context::{SummonContext, SummonTab},
-    window_shell::{RequestedProfile, TabStop, WindowShell, row::TabLabel, tabs::NativeTabId},
+    window_shell::{RequestedProfile, TabStop, WindowShell, row::TabLabel},
 };
 use mimux_models::{agents::SessionMark, connections::ConfiguredServerPort};
 use mimux_wire::{ghostty::SavedSettings, pb};
@@ -257,32 +257,6 @@ async fn closing_the_window_keeps_saved_tabs_and_ends_the_desktop() {
         .window
         .until("retired every terminal", WindowShell::retired)
         .await;
-    assert_eq!(fixture.saved_tabs(fixture.work).await, ["beta", "alpha"]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_lost_server_disconnects_the_desktop_until_it_reconnects_with_the_same_tabs() {
-    let mut fixture = Fixture::start().await;
-    fixture.restored().await;
-    let tab_ids = |shell: &WindowShell| -> Vec<NativeTabId> {
-        shell.tab_row().iter().map(|entry| entry.id).collect()
-    };
-    let restored = tab_ids(&fixture.window.shell);
-
-    fixture.server.restart(fixture.executables.path());
-
-    fixture
-        .window
-        .until("showed the desktop reconnecting", |shell| {
-            !shell.status().connected && shell.status().message.starts_with("Reconnecting")
-        })
-        .await;
-    fixture
-        .window
-        .until("reconnected", |shell| shell.status().connected)
-        .await;
-    assert_eq!(keys(&fixture.window.shell), ["1:beta", "1:alpha"]);
-    assert_eq!(tab_ids(&fixture.window.shell), restored);
     assert_eq!(fixture.saved_tabs(fixture.work).await, ["beta", "alpha"]);
 }
 

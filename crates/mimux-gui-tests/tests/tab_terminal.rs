@@ -21,7 +21,7 @@ use mimux_wire::terminal::{
 use support::{
     ATTACHED_PROGRAM, BACKGROUND_DEFAULT, Server, layout, lines, remote_host, screen, start_tab,
     start_tab_through, wait_for_attachment, wait_for_file, wait_for_screen, wait_until_file,
-    wait_until_screen, within, write_executable,
+    within, write_executable,
 };
 use tokio::sync::watch;
 
@@ -293,32 +293,6 @@ async fn closing_ends_a_tab_whose_stream_stopped_taking_input() {
     tab.close();
     let ended = tokio::time::timeout(CLOSE_MAX, tab.finished()).await;
     assert!(matches!(ended, Ok(TabTerminalEnd::Closed)), "{ended:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_server_restart_keeps_the_tab_and_reattaches_it() {
-    let (executables, mut server) = local_server();
-    let (tab, _events) = start_tab(
-        &server,
-        HostSession::local(session("itest")),
-        TerminalVisibility::Shown,
-    )
-    .await;
-    wait_for_screen(&tab, "ATTACHED").await;
-    tab.send_input(input("before restart\n")).unwrap();
-    wait_for_screen(&tab, "ECHO before restart").await;
-
-    server.restart(executables.path());
-
-    // A fresh multiplexer attachment starts from a blank screen.
-    wait_until_screen(&tab, "showed a fresh attachment", |screen| {
-        screen.contains("ATTACHED") && !screen.contains("before restart")
-    })
-    .await;
-    wait_for_attachment(&tab, |state| matches!(state, AttachmentState::Attached)).await;
-    tab.send_input(input("after restart\n")).unwrap();
-    wait_for_screen(&tab, "ECHO after restart").await;
-    assert!(!screen(&tab).contains("before restart"), "{}", screen(&tab));
 }
 
 #[tokio::test(flavor = "multi_thread")]

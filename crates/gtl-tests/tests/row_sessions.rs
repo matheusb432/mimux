@@ -82,15 +82,12 @@ async fn ready_shell(client: &mut Client) -> TestResult<ViewerShell> {
 
 type Client = v1::viewer_service_client::ViewerServiceClient<Channel>;
 
-async fn fixture() -> TestResult<(tempfile::TempDir, ServerHarness, Client, ViewerActiveView)> {
-    fixture_tabs(1).await
-}
-
 async fn fixture_tabs(
     tabs: usize,
+    rows: usize,
 ) -> TestResult<(tempfile::TempDir, ServerHarness, Client, ViewerActiveView)> {
     let mut source = String::new();
-    for row in 0..2_000 {
+    for row in 0..rows {
         writeln!(&mut source, "row {row}")?;
     }
     fixture_source(tabs, &source).await
@@ -102,13 +99,15 @@ async fn fixture_source(
 ) -> TestResult<(tempfile::TempDir, ServerHarness, Client, ViewerActiveView)> {
     let directory = tempfile::tempdir()?;
     let database = SqliteAppState::open_for_test(directory.path()).await?;
+    let mut recipes = Vec::with_capacity(tabs);
     for tab in 0..tabs {
         let repository = TestRepository::init(directory.path().join(format!("repo-{tab}")));
         repository.write("work.txt", "base\n");
         repository.commit_all("base");
         repository.write("work.txt", source);
-        seed_live_tabs(&database, [working_tree_recipe(repository.root())]).await?;
+        recipes.push(working_tree_recipe(repository.root()));
     }
+    seed_live_tabs(&database, recipes).await?;
     let settings = directory.path().join("settings.toml");
     std::fs::write(&settings, "")?;
     let server = ServerHarness::start(directory.path(), Some(settings)).await?;
@@ -244,7 +243,7 @@ async fn long_lines_cross_grpc_as_previews_but_copy_reads_complete_source() -> T
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_windows_reuse_one_session_and_release_it_on_disconnect() -> TestResult {
-    let (_directory, server, mut client, view) = fixture().await?;
+    let (_directory, server, mut client, view) = fixture_tabs(1, 1_024).await?;
     let endpoint = server.endpoint().clone();
     let mut native = gtl_client::ViewerClient::connect(&endpoint).await?;
     for index in 0..25 {
@@ -274,7 +273,7 @@ async fn native_windows_reuse_one_session_and_release_it_on_disconnect() -> Test
 #[tokio::test(flavor = "multi_thread")]
 async fn row_sessions_supersede_demand_recover_from_range_errors_and_close_with_the_tab()
 -> TestResult {
-    let (_directory, server, mut client, view) = fixture().await?;
+    let (_directory, server, mut client, view) = fixture_tabs(1, 1_024).await?;
     let (sender, mut stream) = open(&mut client, &view).await?;
     sender.send(frame(&view, 2, 512)?).await?;
     assert_eq!(collect(&mut stream, 2).await?, 512);
@@ -305,7 +304,7 @@ async fn row_sessions_supersede_demand_recover_from_range_errors_and_close_with_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_session_eviction_preserves_tabs_and_reopens_their_streams() -> TestResult {
-    let (_directory, server, mut client, _) = fixture_tabs(12).await?;
+    let (_directory, server, mut client, _) = fixture_tabs(12, 64).await?;
     let endpoint = server.endpoint().clone();
     let mut native = gtl_client::ViewerClient::connect(&endpoint).await?;
     let shell = native.get_shell().await?;

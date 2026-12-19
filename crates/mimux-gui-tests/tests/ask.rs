@@ -12,6 +12,7 @@ use mimux_gui::{
         home::{ASK_HOME_PERSONA, ASK_HOME_SETTINGS},
     },
     summon_context::SummonTab,
+    tab_terminal::AttachmentState,
     window_shell::WindowShell,
 };
 use mimux_models::{
@@ -29,7 +30,7 @@ use support::{
         ASK_ALPHA_PANE, Controller, Fixture, ask_agent_panes, keys, refusable_listing, shell_panes,
         shows, tab, untypeable_panes,
     },
-    within,
+    wait_for_attachment, wait_for_screen, wait_until_screen, within,
 };
 
 use crate::support;
@@ -550,13 +551,20 @@ async fn a_summon_whose_project_is_not_read_keeps_the_conversation_and_says_why(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lost_server_reconnects_the_ask_window_with_its_conversation_and_summons_work_again() {
+async fn the_ask_window_reattaches_its_conversation_and_accepts_summons_after_a_server_restart() {
     let mut fixture = start().await;
     fixture
         .window
         .shell
         .summon(Some(viewed("alpha", Some("ALP"))));
     wait_for_conversation(&mut fixture, "ask-alpha", "ask · alpha").await;
+
+    let shell = &fixture.window.shell;
+    let alpha = tab(shell, "ask-alpha").unwrap();
+    let terminal = shell.terminal(alpha).unwrap();
+    let input = terminal.input();
+    support::desktop::type_into(shell, "ask-alpha", "before restart\n");
+    wait_for_screen(terminal, "ECHO before restart").await;
 
     fixture.server.restart(fixture.executables.path());
     fixture
@@ -572,6 +580,19 @@ async fn a_lost_server_reconnects_the_ask_window_with_its_conversation_and_summo
         })
         .await;
     wait_for_conversation(&mut fixture, "ask-alpha", "ask · alpha").await;
+
+    // The old screen also says ATTACHED until the terminal reattaches on its own.
+    let shell = &fixture.window.shell;
+    let terminal = shell.terminal(alpha).unwrap();
+    assert!(input.same_terminal(&terminal.input()));
+    wait_until_screen(terminal, "showed a fresh attachment", |screen| {
+        screen.contains("ATTACHED ask-alpha") && !screen.contains("before restart")
+    })
+    .await;
+    wait_for_attachment(terminal, |state| matches!(state, AttachmentState::Attached)).await;
+    support::desktop::type_into(shell, "ask-alpha", "after restart\n");
+    wait_for_screen(terminal, "ECHO after restart").await;
+    assert!(!shows(shell, "ask-alpha", "before restart"));
 
     fixture.window.shell.summon(Some(viewed("notes", None)));
     wait_for_conversation(&mut fixture, "ask", "ask").await;

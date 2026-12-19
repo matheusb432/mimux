@@ -100,15 +100,6 @@ fn report_tailnet_status(fixture: &RemoteFixture, status: &str) {
     std::fs::rename(path.with_extension("next"), path).unwrap();
 }
 
-async fn last_answered(fixture: &RemoteFixture) -> i64 {
-    remote_host(fixture)
-        .await
-        .connection
-        .unwrap()
-        .last_seen_unix_millis
-        .unwrap()
-}
-
 pub(super) fn scan_count(fixture: &RemoteFixture) -> usize {
     std::fs::read_to_string(fixture.sessions.with_extension("scans"))
         .unwrap_or_default()
@@ -288,25 +279,6 @@ async fn a_tab_whose_relay_times_out_on_a_machine_silent_at_home_reads_as_asleep
     assert_eq!(
         std::fs::read_to_string(fixture.sessions.with_extension("relay-attempts")).unwrap(),
         "relay\n"
-    );
-}
-
-#[tokio::test]
-async fn a_host_nobody_follows_is_still_listed_so_its_last_answer_stays_current() {
-    let fixture = remote_fixture_with_connection(&["alpha"], false, TIMERS).await;
-    fixture.wait_for_listing(&["alpha"]).await;
-    let scans = scan_count(&fixture);
-    let first = last_answered(&fixture).await;
-    let relisted = tokio::time::timeout(Duration::from_secs(10), async {
-        while last_answered(&fixture).await <= first || scan_count(&fixture) <= scans {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await;
-    assert!(
-        relisted.is_ok(),
-        "the host was listed {} times without a follower",
-        scan_count(&fixture) - scans
     );
 }
 

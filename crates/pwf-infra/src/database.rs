@@ -221,8 +221,7 @@ mod tests {
 
     #[tokio::test]
     async fn migrated_schema_enforces_current_constraints() {
-        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&pool).await.unwrap();
+        let (pool, _directory) = super::migrated_test_database().await.unwrap();
         sqlx::query("INSERT INTO tasks_project_settings (project_id, tasks_kind, tasks_path) VALUES ('FOO', 'directory', '/tasks/foo')")
             .execute(&pool).await.unwrap();
         assert!(
@@ -276,8 +275,7 @@ mod tests {
 
     #[tokio::test]
     async fn task_group_rows_stay_within_their_project_and_follow_its_id() {
-        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&pool).await.unwrap();
+        let (pool, _directory) = super::migrated_test_database().await.unwrap();
         for statement in [
             "INSERT INTO tasks_project_settings (project_id, tasks_kind, tasks_path) VALUES ('FOO', 'directory', '/tasks/foo'), ('BAR', 'directory', '/tasks/bar')",
             "INSERT INTO tasks_task_groups (id, project_id, parent_id, name) VALUES (1, 'FOO', NULL, 'release_prep'), (2, 'FOO', 1, 'docs'), (3, 'BAR', NULL, 'other')",
@@ -382,7 +380,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_settings_migration_keeps_each_projects_settings_and_registration() {
+    async fn the_settings_migration_preserves_project_settings_registration_and_grouping() {
         let pool = database_before_the_settings_migration().await;
 
         migrate_database(&pool).await.unwrap();
@@ -450,14 +448,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(pauses, 0);
+        assert_migrated_grouping(&pool).await;
     }
 
-    #[tokio::test]
-    async fn the_settings_migration_keeps_grouping_under_each_projects_settings() {
-        let pool = database_before_the_settings_migration().await;
-
-        migrate_database(&pool).await.unwrap();
-
+    async fn assert_migrated_grouping(pool: &SqlitePool) {
         let grouping: Vec<GroupingRow> = sqlx::query_as(
             "SELECT task_group.name, parent.name, member.task_number, fold.followup \
              FROM tasks_task_groups AS task_group \
@@ -467,7 +461,7 @@ mod tests {
                  ON fold.project_id = member.project_id AND fold.task_number = member.task_number \
              ORDER BY task_group.name",
         )
-        .fetch_all(&pool)
+        .fetch_all(pool)
         .await
         .unwrap();
         assert_eq!(
@@ -478,7 +472,7 @@ mod tests {
             ]
         );
         sqlx::query("DELETE FROM tasks_project_settings WHERE project_id = 'FOO'")
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
         let remaining: i64 = sqlx::query_scalar(
@@ -486,7 +480,7 @@ mod tests {
                  + (SELECT count(*) FROM tasks_task_group_members) \
                  + (SELECT count(*) FROM tasks_task_fold_choices)",
         )
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .unwrap();
         assert_eq!(remaining, 0);

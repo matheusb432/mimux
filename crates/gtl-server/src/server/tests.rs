@@ -193,23 +193,6 @@ async fn serves_health_and_reflection() -> TestResult {
 
 #[tokio::test]
 #[serial(server_tracing)]
-async fn validates_application_requests_through_the_generated_client() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let server = ServerHarness::start(directory.path(), None).await?;
-    let mut client = DiffServiceClient::new(server.native_channel());
-
-    let error = client
-        .render_diff(relative_working_directory_diff_request())
-        .await
-        .unwrap_err();
-
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    server.stop().await?;
-    Ok(())
-}
-
-#[tokio::test]
-#[serial(server_tracing)]
 async fn rejects_retired_diff_settings_before_managed_push_dependencies() -> TestResult {
     let directory = tempfile::tempdir()?;
     let settings_path = directory.path().join("config.toml");

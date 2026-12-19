@@ -141,14 +141,11 @@ impl AppState {
     }
 }
 
-/// Composes the module over a fresh database with every module's catalog, the test catalogue,
-/// and a settings file in `root`, as this box alone, for tests.
+/// Composes a standalone module with the test catalogue and settings under `root`.
 #[cfg(test)]
 pub(crate) async fn test_state(root: &std::path::Path) -> anyhow::Result<AppState> {
     let database = root.join("pwf.sqlite3");
-    let pool = pwf_infra::database::build_pool(&database).await?;
-    pwf_infra::database::migrate_database(&pool).await?;
-    pool.close().await;
+    pwf_infra::database::copy_migrated_database(&database).await?;
     let box_name = pwf_models::change::BoxName::try_new("test")?;
     Ok(AppState::with_test_catalogue(
         pwf_infra::database::build_pool(&database).await?,

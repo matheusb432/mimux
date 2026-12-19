@@ -8,6 +8,8 @@
 //! system's tools. What it writes on stderr is kept beside its configuration and printed when a
 //! test fails.
 
+#[path = "../../../mimux-server/tests/support/database.rs"]
+mod database;
 pub mod desktop;
 
 use std::{
@@ -425,23 +427,7 @@ fn migrate_data_home(data_home: &Path) {
     let directory = data_home.join("mimux");
     let _ = mimux_infra::connections::host_credential(&directory).unwrap();
     let database_path = mimux_infra::db::database_path_in(data_home);
-    std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async move {
-                let pool = mimux_infra::db::build_migration_pool(&database_path)
-                    .await
-                    .unwrap();
-                mimux_infra::db::migrate_database(&database_path, &pool)
-                    .await
-                    .unwrap();
-                pool.close().await;
-            });
-    })
-    .join()
-    .unwrap();
+    database::prepare(&database_path);
 }
 
 /// Reads the listener the server reports on its first line, then keeps draining its output.

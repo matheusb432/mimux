@@ -828,23 +828,6 @@ fn moving_glass_reuses_textures_then_releases_them_as_it_settles_and_closes() {
     window.target.destroy(&gl);
 }
 
-#[test]
-fn a_frame_uploads_cells_exactly_when_they_changed() {
-    let Some(records) = traffic_with(&SHADERS[..2], false) else {
-        return;
-    };
-    for record in records {
-        let uploads = record.traffic.cell_upload_bytes();
-        assert_eq!(
-            uploads > 0,
-            record.class != "padding" && cell_passes_read_something_new(record.class),
-            "{} frame {} uploaded {uploads} bytes of cells",
-            record.class,
-            record.frame
-        );
-    }
-}
-
 /// Frames that change what the cell passes read, in any window.
 fn cell_passes_read_something_new(class: &str) -> bool {
     matches!(
@@ -864,7 +847,7 @@ fn cell_passes_read_something_new(class: &str) -> bool {
 }
 
 #[test]
-fn a_frame_redraws_the_cells_exactly_when_what_they_read_changed() {
+fn a_frame_uploads_changed_cells_and_redraws_when_their_inputs_change() {
     for shader_passes in SHADER_STACK_SIZES {
         let Some(records) = traffic_with(&SHADERS[..shader_passes], false) else {
             return;
@@ -875,7 +858,13 @@ fn a_frame_redraws_the_cells_exactly_when_what_they_read_changed() {
                 record.class, record.frame
             );
             let traffic = &record.traffic;
-            if cell_passes_read_something_new(record.class) {
+            let changed = cell_passes_read_something_new(record.class);
+            assert_eq!(
+                traffic.cell_upload_bytes() > 0,
+                record.class != "padding" && changed,
+                "{name}"
+            );
+            if changed {
                 assert_eq!(traffic.base_redraws(shader_passes), 1, "{name}");
             } else {
                 assert_eq!(traffic.base_redraws(shader_passes), 0, "{name}");

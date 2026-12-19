@@ -9,10 +9,10 @@ success-output = "never"
 # build.
 slow-timeout = { period = "60s", terminate-after = 3 }
 
-# Integration tests start servers and wait on real timers, so most slow tests are among them;
-# starting them first keeps one from running alone at the end.
+# Integration tests and the Git server’s live view tests wait on real timers. Start them
+# early so they can run alongside the faster tests.
 [[profile.default.overrides]]
-filter = 'kind(test)'
+filter = 'kind(test) | (package(gtl-server) & test(/^server::tests::live_views::/))'
 priority = 50
 
 # Ignored rigs run on request with `--run-ignored` and hold a server or measure for as long as

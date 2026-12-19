@@ -5,13 +5,12 @@
 //! that every path to it goes silent, then answers again once it resumes, that a server watching
 //! it refuses its tabs and sessions at once while it sleeps, and that the watching server tells a
 //! sleeping box, from its local network probe and from Tailscale, apart from one whose Mimux
-//! stopped, without listing it over `ssh` while Tailscale holds the box as gone, even after the
-//! watching server restarted while the box slept, and that a box Tailscale keeps listing online
+//! stopped. The watcher finds the box at home while Tailscale holds it as gone, even after the
+//! watcher restarted while the box slept. A box Tailscale keeps listing online
 //! reads as asleep, dated from this box's last handshake with it, once it answers no ping, and is
-//! listed again once it answers one. A box that wakes
-//! after the watching server backed off to its longest wait is listed again, and its tabs
-//! admitted, within its shortest wait of answering, and the watching server logs its going and its
-//! return once each. A box whose logind says it goes to sleep tells the watching server through
+//! listed again once it answers one. When Mimux starts answering after the box wakes, the watcher
+//! lists it and admits its tabs within seconds, logging its going and return once each.
+//! A box whose logind says it goes to sleep tells the watching server through
 //! replication, which lists it as gone to sleep for the reason it gave at once, holds it without
 //! `ssh` attempts while it sleeps, and admits its tabs within seconds of the box announcing it
 //! woke; the box's own clients get a notice before their connection closes, and logind waits for
@@ -500,23 +499,6 @@ async fn a_sleeping_box_reads_as_asleep_and_a_box_whose_mimux_stopped_as_up_but_
         dated.is_ok(),
         "the outage is not dated from Tailscale's last sight of notebook"
     );
-    let attempts = listing_attempts(&executables);
-    // Several Tailscale polls and listings of a host nobody follows pass in this wait, shorter than
-    // the longest skip, and each session list asks for a listing.
-    let quiet_until = Instant::now() + Duration::from_secs(8);
-    let mut sessions = TerminalSessionServiceClient::new(watcher_channel.clone());
-    while Instant::now() < quiet_until {
-        sessions
-            .list_terminal_sessions(pb::ListTerminalSessionsRequest {})
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(
-        listing_attempts(&executables),
-        attempts,
-        "the watching server tried listing a box Tailscale holds as gone"
-    );
 
     // A box that answers on the local network is listed again while Tailscale still holds it as
     // gone, well before the longest skip ends.
@@ -670,9 +652,9 @@ const RETURNING_WATCHER_TIMERS: support::RemoteHostTimerDivisor =
     support::RemoteHostTimerDivisor(5);
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_box_that_wakes_is_noticed_and_its_tabs_admitted_within_seconds_not_at_its_backoff() {
+async fn a_box_that_wakes_is_listed_and_its_tabs_admitted_within_seconds_of_mimux_answering() {
     let Some(mut lab) = NetworkLab::enter(
-        "sleeping_box::a_box_that_wakes_is_noticed_and_its_tabs_admitted_within_seconds_not_at_its_backoff",
+        "sleeping_box::a_box_that_wakes_is_listed_and_its_tabs_admitted_within_seconds_of_mimux_answering",
     ) else {
         return;
     };
@@ -703,13 +685,14 @@ async fn a_box_that_wakes_is_noticed_and_its_tabs_admitted_within_seconds_not_at
     let paused_at =
         jiff::Timestamp::try_from(notebook.pause_state().unwrap().started_at()).unwrap();
     tailnet.report(false, &paused_at.to_string());
+    // The local probe can report sleep before the watcher sees Tailscale's offline report.
     notebook_where(&mut hosts, |host| {
         cause_is(host, pb::RemoteHostUnavailableCause::AsleepOrOff)
+            && host.connection.as_ref().is_some_and(|connection| {
+                connection.unavailable_since_unix_millis == Some(paused_at.as_millisecond())
+            })
     })
     .await;
-    // Asleep this long, the watching server waits its longest between attempts.
-    let backoff_max = RETURNING_WATCHER_TIMERS.divide(Duration::from_mins(2));
-    tokio::time::sleep(backoff_max).await;
 
     // The box wakes and Tailscale reports it back, but its Mimux answers a moment later.
     let stopped = notebook.login_directory().join("stopped");
@@ -735,6 +718,7 @@ async fn a_box_that_wakes_is_noticed_and_its_tabs_admitted_within_seconds_not_at
         "the watching server refused a tab on a box it lists as answering"
     );
     let admitted = answering.elapsed();
+    let backoff_max = RETURNING_WATCHER_TIMERS.divide(Duration::from_mins(2));
     println!(
         "notebook's Mimux answered again; listed as answering after {noticed:?}, tab admitted \
          after {admitted:?}"

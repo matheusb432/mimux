@@ -550,7 +550,12 @@ test *args: _check-setup
 
 # The unfocused `test` suite, which `setup` compiles with `--no-run` so their Cargo arguments cannot drift.
 _test-suite *args:
-    @cargo nextest run --workspace --exclude mimux-browser-benchmarks "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    MIMUX_TEST_DATABASE_DIRECTORY=$(mktemp -d)
+    export MIMUX_TEST_DATABASE_DIRECTORY
+    trap 'rm -rf "$MIMUX_TEST_DATABASE_DIRECTORY"' EXIT
+    cargo nextest run --workspace --exclude mimux-browser-benchmarks "$@"
 
 # Run workspace doctests, which Nextest does not execute.
 [group('quality')]

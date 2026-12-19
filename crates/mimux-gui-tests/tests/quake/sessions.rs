@@ -239,10 +239,11 @@ async fn a_failed_request_stays_named_while_a_terminal_stops() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lost_server_reconnects_the_quake_with_its_sessions_and_requests_work_again() {
-    let mut fixture = Fixture::start_quake("").await;
+async fn the_quake_keeps_its_session_and_starts_another_after_retrying_a_failed_reconnect() {
+    let mut fixture = Fixture::start_quake_with(refusable_listing, "").await;
     fixture.quake_attached().await;
 
+    fixture.refuse_listing(true);
     fixture.server.restart(fixture.executables.path());
     fixture
         .window
@@ -250,33 +251,6 @@ async fn a_lost_server_reconnects_the_quake_with_its_sessions_and_requests_work_
             !shell.status().connected && shell.status().message.starts_with("Reconnecting")
         })
         .await;
-    fixture
-        .window
-        .until("reconnected", |shell| {
-            shell.status().connected && shell.status().message.is_empty()
-        })
-        .await;
-    assert_eq!(quake_keys(&fixture.window.shell), ["quake"]);
-
-    fixture
-        .window
-        .shell
-        .start_scratch(None, None, ScratchFolder::Home);
-    fixture
-        .window
-        .until("started a session over the new connection", |shell| {
-            quake_keys(shell) == ["quake", "quake-1"] && shows(shell, "quake-1", "ATTACHED quake-1")
-        })
-        .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_reconnect_stays_named_and_is_retried_until_the_quake_reconnects() {
-    let mut fixture = Fixture::start_quake_with(refusable_listing, "").await;
-    fixture.quake_attached().await;
-
-    fixture.refuse_listing(true);
-    fixture.server.restart(fixture.executables.path());
     fixture
         .window
         .until("named the failed reconnect", |shell| {
@@ -295,6 +269,17 @@ async fn a_failed_reconnect_stays_named_and_is_retried_until_the_quake_reconnect
         })
         .await;
     assert_eq!(quake_keys(&fixture.window.shell), ["quake"]);
+
+    fixture
+        .window
+        .shell
+        .start_scratch(None, None, ScratchFolder::Home);
+    fixture
+        .window
+        .until("started a session over the new connection", |shell| {
+            quake_keys(shell) == ["quake", "quake-1"] && shows(shell, "quake-1", "ATTACHED quake-1")
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -5,10 +5,13 @@
 
 use std::time::{Duration, Instant};
 
-use mimux_gui::{server_link::ServerReach, window_shell::WindowShell};
+use mimux_gui::{
+    server_link::ServerReach,
+    window_shell::{WindowShell, tabs::NativeTabId},
+};
 use mimux_wire::pb;
 use support::{
-    desktop::{Fixture, tab, type_into},
+    desktop::{Fixture, keys, tab, type_into},
     project,
 };
 
@@ -117,7 +120,7 @@ async fn create_profile(fixture: &mut Fixture, name: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_session_window_shows_other_clients_edits_also_after_a_server_restart() {
+async fn the_session_window_keeps_its_tabs_and_follows_catalog_edits_across_a_server_restart() {
     let mut fixture = Fixture::start().await;
     fixture.restored().await;
 
@@ -136,14 +139,29 @@ async fn the_session_window_shows_other_clients_edits_also_after_a_server_restar
         })
         .await;
 
-    let executables = fixture.executables.path().to_owned();
-    fixture.server.restart(&executables);
+    let tab_ids = |shell: &WindowShell| -> Vec<NativeTabId> {
+        shell.tab_row().iter().map(|entry| entry.id).collect()
+    };
+    let restored = tab_ids(&fixture.window.shell);
+
+    fixture.server.restart(fixture.executables.path());
+
+    fixture
+        .window
+        .until("showed the desktop reconnecting", |shell| {
+            !shell.status().connected && shell.status().message.starts_with("Reconnecting")
+        })
+        .await;
     fixture
         .window
         .until("reconnected", |shell| {
             shell.status().connected && tab(shell, "alpha").is_some()
         })
         .await;
+    assert_eq!(keys(&fixture.window.shell), ["1:beta", "1:alpha"]);
+    assert_eq!(tab_ids(&fixture.window.shell), restored);
+    assert_eq!(fixture.saved_tabs(fixture.work).await, ["beta", "alpha"]);
+
     set_icon(&mut fixture, "ALP", "anchor").await;
     fixture
         .window

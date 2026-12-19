@@ -25,13 +25,7 @@ struct TestDatabase {
 async fn database() -> TestDatabase {
     let directory = tempfile::tempdir().unwrap();
     let database_path = mimux_infra::db::database_path_in(directory.path());
-    let migration_pool = mimux_infra::db::build_migration_pool(&database_path)
-        .await
-        .unwrap();
-    mimux_infra::db::migrate_database(&database_path, &migration_pool)
-        .await
-        .unwrap();
-    migration_pool.close().await;
+    crate::support::database::prepare(&database_path);
     let pool = mimux_infra::db::build_runtime_pool(&database_path)
         .await
         .unwrap();

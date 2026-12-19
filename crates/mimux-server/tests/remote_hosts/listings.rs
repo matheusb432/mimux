@@ -1,7 +1,7 @@
 //! Host listings: when hosts are scanned, retries of dormant hosts, the shared host stream, and
 //! mutations that wait for listings in flight.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mimux_wire::pb::{
     self, CreateProjectTerminalSessionsRequest, project_service_client::ProjectServiceClient,
@@ -65,26 +65,57 @@ async fn wait_for_scan_count(fixture: &RemoteFixture, count: usize) {
     );
 }
 
+// The catalog reads the saved listing. Listing sessions would request another scan.
+async fn last_answered(fixture: &RemoteFixture) -> i64 {
+    TerminalSessionServiceClient::new(fixture.channel.clone())
+        .get_terminal_catalog(pb::GetTerminalCatalogRequest {
+            profile_id: fixture.profile_id,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .remote_hosts[0]
+        .connection
+        .as_ref()
+        .unwrap()
+        .last_seen_unix_millis
+        .unwrap()
+}
+
 #[tokio::test]
 async fn hosts_are_listed_once_a_minute_until_a_client_follows_them_or_asks() {
-    let fixture = remote_fixture(&["alpha"]).await;
+    let timers = support::RemoteHostTimerDivisor(20);
+    let fixture = remote_fixture_with_connection(&["alpha"], false, timers).await;
     wait_for_scan_count(&fixture, 1).await;
-    assert!(fixture.listed_sessions().await.is_some());
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(
         scan_count(&fixture),
         1,
         "a host nobody follows is listed as the server starts, then once a minute"
     );
+    let first = last_answered(&fixture).await;
+    wait_for_scan_count(&fixture, 2).await;
+    let background_scan = Instant::now();
+    let updated = tokio::time::timeout(Duration::from_secs(5), async {
+        while last_answered(&fixture).await <= first {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        updated.is_ok(),
+        "the background listing left the last answer stale"
+    );
 
     TerminalSessionServiceClient::new(fixture.channel.clone())
         .refresh_remote_hosts(pb::RefreshRemoteHostsRequest {})
         .await
         .unwrap();
-    wait_for_scan_count(&fixture, 2).await;
+    wait_for_scan_count(&fixture, 3).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(scan_count(&fixture), 2, "a request lists the host once");
+    assert_eq!(scan_count(&fixture), 3, "a request lists the host once");
 
+    std::fs::write(&fixture.sessions, "alpha\nalpha-1\n").unwrap();
     let mut hosts = support::open_stream(
         fixture.server.port(),
         pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
@@ -92,7 +123,6 @@ async fn hosts_are_listed_once_a_minute_until_a_client_follows_them_or_asks() {
         }),
     )
     .await;
-    std::fs::write(&fixture.sessions, "alpha\nalpha-1\n").unwrap();
     remote_host_where(&mut hosts, |host| {
         matches!(
             &host.listing,
@@ -101,7 +131,11 @@ async fn hosts_are_listed_once_a_minute_until_a_client_follows_them_or_asks() {
         )
     })
     .await;
-    assert_eq!(scan_count(&fixture), 3, "a follower lists the host at once");
+    assert_eq!(scan_count(&fixture), 4, "a follower lists the host at once");
+    assert!(
+        background_scan.elapsed() < timers.divide(Duration::from_mins(1)),
+        "the refresh and follower should both list the host before its next background scan"
+    );
 }
 
 #[tokio::test]

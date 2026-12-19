@@ -157,23 +157,7 @@ pub fn migrate_data_home(data_home: &Path) {
     )
     .unwrap();
     let database_path = mimux_infra::db::database_path_in(data_home);
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async move {
-            let pool = mimux_infra::db::build_migration_pool(&database_path)
-                .await
-                .unwrap();
-            mimux_infra::db::migrate_database(&database_path, &pool)
-                .await
-                .unwrap();
-            pool.close().await;
-        });
-    })
-    .join()
-    .unwrap();
+    database::prepare(&database_path);
 }
 
 /// Registers project `project` in the tasks module of the migrated data home, keeping its tasks
@@ -568,6 +552,7 @@ fn loopback(port: u16) -> SocketAddr {
     SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port))
 }
 
+pub mod database;
 #[cfg(target_os = "linux")]
 pub mod fake_logind;
 #[cfg(target_os = "linux")]

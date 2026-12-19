@@ -527,7 +527,6 @@ const DEVICES: &str = "SELECT count(*) FROM paired_device";
 /// A database migrated on its own, as each box's is, holding what `statements` add.
 async fn database_with(directory: &Path, statements: &[&'static str]) -> PathBuf {
     let home = data_home(directory);
-    support::migrate_data_home(&home);
     let database = home.join("mimux").join("mimux.db");
     let pool = mimux_infra::db::build_runtime_pool(&database)
         .await

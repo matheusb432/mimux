@@ -5,7 +5,7 @@ use gtl_models::{diffs::CommitTimeRange, timestamps::MachineTimestamp};
 use gtl_wire::{
     proto, v1,
     viewer::{
-        ViewerActiveState, ViewerActiveView, ViewerCommitSelection,
+        ViewerActiveState, ViewerActiveView, ViewerCommitSelection, ViewerViewIdentity,
         commit_search::{SearchViewerCommits, ViewerCommitSearchScope},
     },
 };
@@ -15,6 +15,7 @@ use super::{ServerHarness, TestResult, live_views::ready_shell};
 #[tokio::test(flavor = "multi_thread")]
 async fn search_keeps_the_full_pinned_commit_list_and_isolates_the_active_branch() -> TestResult {
     let (_directory, repository, server, mut client, identity) = search_fixture(102).await?;
+    assert_time_filter_before_result_limit(&mut client, &repository, identity).await?;
     let search = |scope, query: &str| {
         proto::viewer::encode_search_viewer_commits_request(SearchViewerCommits {
             scope,
@@ -199,9 +200,11 @@ async fn view_with_selected_commit(
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn time_search_filters_all_scopes_before_the_result_limit() -> TestResult {
-    let (_directory, repository, server, mut client, identity) = search_fixture(102).await?;
+async fn assert_time_filter_before_result_limit(
+    client: &mut Client,
+    repository: &TestRepository,
+    identity: ViewerViewIdentity,
+) -> TestResult {
     for scope in [
         ViewerCommitSearchScope::Snapshot(identity),
         ViewerCommitSearchScope::ActiveBranchSnapshot(identity),
@@ -254,7 +257,6 @@ async fn time_search_filters_all_scopes_before_the_result_limit() -> TestResult 
         .await
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    server.stop().await?;
     Ok(())
 }
 
@@ -265,7 +267,7 @@ async fn search_fixture(
     TestRepository,
     ServerHarness,
     Client,
-    gtl_wire::viewer::ViewerViewIdentity,
+    ViewerViewIdentity,
 )> {
     let directory = tempfile::tempdir()?;
     let repository = TestRepository::init(directory.path().join("repo"));

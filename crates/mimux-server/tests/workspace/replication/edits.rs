@@ -131,21 +131,45 @@ async fn reordered_tabs_and_profiles_reach_the_other_box() {
     );
 }
 
+async fn wait_for_catalog_change(
+    changes: &mut support::streaming::ClientStream,
+    observed: impl Fn(&pb::WatchCatalogChangesResponse) -> bool,
+) {
+    tokio::time::timeout(STREAM_WAIT_MAX, async {
+        loop {
+            let response = changes
+                .message::<pb::WatchCatalogChangesResponse>()
+                .await
+                .unwrap()
+                .unwrap();
+            if observed(&response) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
-async fn a_renamed_profile_keeps_its_identity_on_the_other_box() {
+async fn a_peer_announces_a_profile_rename_and_project_creation_to_an_open_client() {
     let relay = Relay::start().await;
     let (tower, gus) = peers(&relay).await;
     let gus_work = profile_id(&gus, "work").await;
     let mut changes = support::open_stream(
         gus.server.port(),
-        pb::stream_open::Request::CatalogChanges(pb::WatchCatalogChangesRequest::default()),
+        pb::stream_open::Request::CatalogChanges(pb::WatchCatalogChangesRequest {
+            known: None,
+            held_for_ms: Some(0),
+        }),
     )
     .await;
-    changes
+    let first = changes
         .message::<pb::WatchCatalogChangesResponse>()
         .await
         .unwrap()
         .unwrap();
+    let before = first.revisions.unwrap();
 
     let mut profiles = pb::profile_service_client::ProfileServiceClient::new(tower.channel().await);
     profiles
@@ -165,13 +189,31 @@ async fn a_renamed_profile_keeps_its_identity_on_the_other_box() {
         .scalar("SELECT profile_id FROM profile WHERE name = 'renamed'")
         .await;
     assert_eq!(renamed_id, gus_work);
-    let moved = tokio::time::timeout(STREAM_WAIT_MAX, async {
-        while let Ok(Some(response)) = changes.message::<pb::WatchCatalogChangesResponse>().await
-            && !response.profiles
-        {}
+    wait_for_catalog_change(&mut changes, |change| {
+        change.profiles
+            && change
+                .revisions
+                .is_some_and(|next| next.profiles > before.profiles)
     })
     .await;
-    assert!(moved.is_ok(), "gus announces the profile tower renamed");
+
+    let directory = tempfile::tempdir().unwrap();
+    pb::project_service_client::ProjectServiceClient::new(tower.channel().await)
+        .create_project(support::create_project_request(&support::new_project(
+            "GAM",
+            "Gamma",
+            directory.path(),
+            "gamma",
+        )))
+        .await
+        .unwrap();
+    wait_for_catalog_change(&mut changes, |change| {
+        change.projects
+            && change
+                .revisions
+                .is_some_and(|next| next.projects > before.projects)
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -260,50 +302,6 @@ async fn a_peer_whose_mimux_predates_replication_shows_as_unsupported() {
     );
 }
 
-#[tokio::test]
-async fn a_change_from_the_other_box_moves_this_boxs_catalogs_for_open_clients() {
-    let relay = Relay::start().await;
-    let (tower, gus) = peers(&relay).await;
-    let mut changes = support::open_stream(
-        gus.server.port(),
-        pb::stream_open::Request::CatalogChanges(pb::WatchCatalogChangesRequest {
-            known: None,
-            held_for_ms: Some(0),
-        }),
-    )
-    .await;
-    let first = changes
-        .message::<pb::WatchCatalogChangesResponse>()
-        .await
-        .unwrap()
-        .unwrap();
-    let projects_before = first.revisions.unwrap().projects;
-
-    let directory = tempfile::tempdir().unwrap();
-    pb::project_service_client::ProjectServiceClient::new(tower.channel().await)
-        .create_project(support::create_project_request(&support::new_project(
-            "GAM",
-            "Gamma",
-            directory.path(),
-            "gamma",
-        )))
-        .await
-        .unwrap();
-    let moved_past = |response: &pb::WatchCatalogChangesResponse| {
-        response.projects
-            && response
-                .revisions
-                .is_some_and(|revisions| revisions.projects > projects_before)
-    };
-    let moved = tokio::time::timeout(STREAM_WAIT_MAX, async {
-        while let Ok(Some(response)) = changes.message::<pb::WatchCatalogChangesResponse>().await
-            && !moved_past(&response)
-        {}
-    })
-    .await;
-    assert!(moved.is_ok(), "gus announces the project tower created");
-}
-
 const TABLET_LAYOUTS: &str = "SELECT count(*) FROM terminal_layout WHERE title = 'Tablet'";
 const WORK_PROFILES: &str = "SELECT count(*) FROM profile WHERE name = 'work'";
 const RENAMED_PROFILES: &str = "SELECT count(*) FROM profile WHERE name = 'renamed'";
@@ -358,8 +356,12 @@ async fn a_peers_later_edit_survives_a_deletion_read_a_page_before_it() {
 
     assert_eq!(tower.wait_for(TABLET_LAYOUTS, &0_i64).await, 0);
     assert_eq!(tower.wait_for(RENAMED_PROFILES, &1_i64).await, 1);
-    // Long enough for gus to pull anything the tower stamped back.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Receiving a later edit proves gus has pulled any changes the tower stamped back.
+    set_file_icon_theme(&tower, pb::FileIconTheme::Material).await;
+    assert_eq!(
+        gus.wait_for(FILE_ICON_THEME, &"material".to_owned()).await,
+        "material"
+    );
     assert_eq!(gus.scalar::<i64>(RENAMED_PROFILES).await, 1);
     assert_eq!(gus.scalar::<i64>(WORK_PROFILES).await, 0);
 }

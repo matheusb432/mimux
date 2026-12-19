@@ -34,11 +34,13 @@ struct Renderer {
 
 impl Renderer {
     fn open() -> anyhow::Result<Self> {
-        // A common phone screen: 1080 by 1920 pixels at 480 dpi, three to a logical pixel.
-        let screen = SoftwareScreen::install(PhysicalSize::new(1080, 1920), 3.0)?;
+        let directory = std::env::var_os(RENDER_DIRECTORY_VARIABLE).map(PathBuf::from);
+        // Compare at logical size and export the same layout at phone density.
+        let scale: u16 = if directory.is_some() { 3 } else { 1 };
+        let size = PhysicalSize::new(360 * u32::from(scale), 640 * u32::from(scale));
+        let screen = SoftwareScreen::install(size, f32::from(scale))?;
         let window = AppWindow::new()?;
         window.show()?;
-        let directory = std::env::var_os(RENDER_DIRECTORY_VARIABLE).map(PathBuf::from);
         Ok(Self {
             screen,
             window,
