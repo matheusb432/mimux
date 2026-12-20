@@ -36,3 +36,8 @@ test-group = "gtl-cli-process"
 inherits = "default"
 fail-fast = false
 global-timeout = "1h"
+
+# Report independent failures together after a full hosted build.
+[profile.ci]
+inherits = "default"
+fail-fast = false

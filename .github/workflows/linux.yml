@@ -49,3 +49,5 @@ jobs:
           sudo modprobe veth
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: just test
+        env:
+          NEXTEST_PROFILE: ci
