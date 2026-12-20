@@ -65,18 +65,11 @@ async fn wait_for_scan_count(fixture: &RemoteFixture, count: usize) {
     );
 }
 
-// The catalog reads the saved listing. Listing sessions would request another scan.
 async fn last_answered(fixture: &RemoteFixture) -> i64 {
-    TerminalSessionServiceClient::new(fixture.channel.clone())
-        .get_terminal_catalog(pb::GetTerminalCatalogRequest {
-            profile_id: fixture.profile_id,
-        })
+    fixture
+        .catalog_host()
         .await
-        .unwrap()
-        .into_inner()
-        .remote_hosts[0]
         .connection
-        .as_ref()
         .unwrap()
         .last_seen_unix_millis
         .unwrap()

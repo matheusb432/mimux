@@ -138,19 +138,24 @@ pub(super) async fn wait_for_cause(
 #[tokio::test]
 async fn a_machine_tailscale_holds_as_gone_is_asleep_since_then_and_tried_only_when_asked() {
     let fixture = remote_fixture_with_connection(&["alpha"], false, SKIPPING_TIMERS).await;
-    fixture.wait_for_listing(&["alpha"]).await;
-    let answered = remote_host(&fixture)
-        .await
-        .connection
-        .unwrap()
-        .last_seen_unix_millis
-        .unwrap();
+    let answered = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let host = fixture.catalog_host().await;
+            if let Some(pb::remote_host_sessions::Listing::Running(running)) = host.listing {
+                assert_eq!(running.session_names, ["alpha"]);
+                return host.connection.unwrap().last_seen_unix_millis.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let gone_at = jiff::Timestamp::now();
     std::fs::write(
         fixture.sessions.with_extension("offline"),
         "ssh: connect to host notebook port 22: Connection timed out\n",
     )
     .unwrap();
-    let gone_at = jiff::Timestamp::now();
     report_tailnet_peer(&fixture, false, &gone_at.to_string());
 
     let asleep = wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::AsleepOrOff).await;

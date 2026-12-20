@@ -97,13 +97,15 @@ fn a_box_about_to_sleep_hears_that_the_box_that_follows_it_took_its_announcement
             .map(|event| event["fields"].clone())
             .find(|fields| fields["elapsed_ms"].is_u64() && fields["peers_told"].is_u64()))
     })?;
-    assert_eq!(
-        (&logged["peers_told"], &logged["message"]),
-        (
-            &Value::from(1),
-            &Value::from("this machine goes down; the other boxes and its clients were told")
-        ),
-        "{logged}"
-    );
+    // The summary also depends on delivery to clients outside the workspace watch.
+    assert_eq!(logged["peers_told"], 1, "{logged}");
+    for field in [
+        "peers_unconfirmed",
+        "peers_silent",
+        "peers_gone",
+        "peers_absent",
+    ] {
+        assert_eq!(logged[field], 0, "{logged}");
+    }
     Ok(())
 }

@@ -286,6 +286,19 @@ async fn remote_fixture_on_system_bus(
 }
 
 impl RemoteFixture {
+    // The catalog reads the saved listing. Listing sessions would request another scan.
+    async fn catalog_host(&self) -> pb::RemoteHostSessions {
+        TerminalSessionServiceClient::new(self.channel.clone())
+            .get_terminal_catalog(pb::GetTerminalCatalogRequest {
+                profile_id: self.profile_id,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .remote_hosts
+            .remove(0)
+    }
+
     async fn listed_sessions(&self) -> Option<Vec<String>> {
         let response = TerminalSessionServiceClient::new(self.channel.clone())
             .list_terminal_sessions(ListTerminalSessionsRequest {})
