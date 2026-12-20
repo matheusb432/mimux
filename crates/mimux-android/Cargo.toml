@@ -24,7 +24,7 @@ mimux-application = { workspace = true }
 mimux-models = { workspace = true }
 mimux-wire = { workspace = true, features = ["framing"] }
 mimux-wake-on-lan = { workspace = true }
-rustix = { workspace = true, features = ["time"] }
+rustix = { workspace = true, features = ["net", "time"] }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }

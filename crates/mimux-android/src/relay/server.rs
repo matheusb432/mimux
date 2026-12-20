@@ -1,7 +1,7 @@
 //! The relay's listener and the requests it answers.
 
 use std::{
-    net::{SocketAddr, SocketAddrV4},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -121,6 +121,15 @@ pub(super) async fn run(
             tokio::select! {
                 biased;
                 _ = &mut stop => return,
+                _ = checks.tick() => {
+                    if let Some(web_transport) = &web_transport {
+                        web_transport.sweep();
+                    }
+                    if !still_listening(&listener, ip, (settings.listen_address)()) {
+                        report(&status, RelayStatus::Starting);
+                        break;
+                    }
+                },
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => serve(stream, &router, &connections),
                     Err(error) => {
@@ -128,30 +137,42 @@ pub(super) async fn run(
                         tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
                     }
                 },
-                Some(incoming) = next_session(web_transport.as_ref()) => {
-                    if let Some(web_transport) = &mut web_transport {
-                        web_transport.take(incoming);
+                incoming = next_session(web_transport.as_ref()) => match incoming {
+                    Some(incoming) => {
+                        if let Some(web_transport) = &mut web_transport {
+                            web_transport.take(incoming);
+                        }
+                    }
+                    None => {
+                        log::warn!("the wake relay lost its WebTransport listener at {listen}");
+                        web_transport = None;
+                        certificate_checks.reset_after(settings.address_check_interval);
                     }
                 },
                 _ = certificate_checks.tick() => match &mut web_transport {
                     Some(web_transport) => web_transport.refresh_certificates(),
                     None => web_transport = bind_web_transport(listen, &shared, certificates.as_ref()),
                 },
-                _ = checks.tick() => {
-                    if let Some(web_transport) = &web_transport {
-                        web_transport.sweep();
-                    }
-                    if (settings.listen_address)() != Some(ip) {
-                        log::info!("the phone no longer has {ip}, so the wake relay stops listening there");
-                        break;
-                    }
-                }
             }
         }
         if let Some(web_transport) = web_transport {
             web_transport.close();
         }
     }
+}
+
+fn still_listening(listener: &TcpListener, ip: Ipv4Addr, current: Option<Ipv4Addr>) -> bool {
+    if current != Some(ip) {
+        log::info!("the phone no longer has {ip}, so the wake relay stops listening there");
+        return false;
+    }
+    // Android can close the listening socket while its descriptor still reports the same address.
+    match rustix::net::sockopt::socket_acceptconn(listener) {
+        Ok(true) => return true,
+        Ok(false) => log::warn!("the wake relay lost its TCP listener on {ip}"),
+        Err(error) => log::warn!("the wake relay cannot check its TCP listener on {ip}: {error}"),
+    }
+    false
 }
 
 /// The certificates in `directory`, or `None` without one or when it cannot be used, which leaves
@@ -418,4 +439,20 @@ fn text(status: StatusCode, body: String) -> Response {
         body,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ipv4Addr, TcpListener, still_listening};
+
+    #[tokio::test]
+    async fn a_closed_listener_needs_rebinding_even_if_the_address_is_unchanged() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let listener = TcpListener::bind((ip, 0)).await.unwrap();
+        assert!(still_listening(&listener, ip, Some(ip)));
+
+        rustix::net::shutdown(&listener, rustix::net::Shutdown::Both).unwrap();
+        assert_eq!(listener.local_addr().unwrap().ip(), ip);
+        assert!(!still_listening(&listener, ip, Some(ip)));
+    }
 }
