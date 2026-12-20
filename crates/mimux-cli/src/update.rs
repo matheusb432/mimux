@@ -194,7 +194,11 @@ fn restart_desktop(directory: &std::path::Path, port: ConfiguredServerPort, outc
             Err(output.diagnostic())
         }
     };
+    // An SSH shell can see a running window through the bus but lack a display to reopen it.
     let restart = |window: &str| -> Result<(), String> {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
+            return Ok(());
+        }
         let running = || {
             execute(&gui, &[window.to_owned(), "status".to_owned()])
                 .map(|status| status.contains(" (pid "))

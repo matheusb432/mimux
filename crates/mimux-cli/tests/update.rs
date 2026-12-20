@@ -129,13 +129,14 @@ async fn update_rejects_corruption_before_stopping_then_installs_from_http() -> 
         command
             .env("PATH", std::env::join_paths(paths)?)
             .env("GITHUB_TOKEN", "invented")
+            .env("WAYLAND_DISPLAY", "fake-display")
             .args(["update", RELEASE, "--from"]);
         Ok(command.into())
     };
     let rejected = update()?.arg(&release_directory).output().await?;
     assert!(!rejected.status.success());
-    assert!(fixture.systemctl_log().is_empty());
-    assert!(fixture.command_log().is_empty());
+    assert_eq!(fixture.systemctl_log(), "");
+    assert_eq!(fixture.command_log(), "");
 
     fs::write(bin.join("mimux-gui"), "")?;
     fs::write(&sums, original)?;
@@ -156,7 +157,7 @@ async fn update_rejects_corruption_before_stopping_then_installs_from_http() -> 
     })
     .await??;
     assert_eq!(fs::read_to_string(cli)?, PROGRAM);
-    assert!(!fixture.systemctl_log().is_empty());
+    assert_ne!(fixture.systemctl_log(), "");
     let log = fixture.command_log();
     assert!(log.contains("setup\nup\n"));
     assert!(log.contains("quake restarted"));
