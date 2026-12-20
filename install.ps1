@@ -46,6 +46,31 @@ function Invoke-Mimux($Command) {
     if ($LASTEXITCODE) { throw "mimux $Command failed" }
 }
 
+function Wait-ServerExit {
+    # Task Scheduler can acknowledge the stop while the executable is still mapped.
+    $path = Join-Path $bin 'mimux-server.exe'
+    for ($attempt = 0; ; $attempt++) {
+        $running = Get-Process -Name 'mimux-server' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -eq $path }
+        if (!$running) { return }
+        if ($attempt -ge 120) { throw "Timed out waiting for $path to exit." }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Remove-InstallPath($Path) {
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            Remove-Item -LiteralPath $Path -Recurse -Force
+            return
+        } catch [System.UnauthorizedAccessException], [System.IO.IOException] {
+            if ($attempt -ge 40) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
+$installFailed = $false
 $keepBackup = $false
 $previous = $null
 [void][IO.Directory]::CreateDirectory($stage)
@@ -91,12 +116,13 @@ try {
     if (![IO.Directory]::Exists((Join-Path $source 'pwf-runtime'))) { throw 'Missing pwf runtime' }
 
     $oldCli = Join-Path $bin '.mimux-previous.exe'
-    if ([IO.File]::Exists($oldCli)) { Remove-Item -LiteralPath $oldCli -Force }
+    if ([IO.File]::Exists($oldCli)) { Remove-InstallPath $oldCli }
     $previous = Join-Path $stage 'previous'
     [void][IO.Directory]::CreateDirectory($previous)
     $installed = @()
     if ($Update) { Invoke-Mimux down }
     try {
+        if ($Update) { Wait-ServerExit }
         foreach ($file in ($files + 'pwf-runtime')) {
             $dest = Join-Path $bin $file
             $new = Join-Path $source $file
@@ -116,7 +142,7 @@ try {
         Write-Warning "Installation failed. Restoring files from $previous."
         foreach ($file in $installed) {
             $dest = Join-Path $bin $file
-            if (Test-Path -LiteralPath $dest) { Remove-Item -Recurse -Force -LiteralPath $dest }
+            if (Test-Path -LiteralPath $dest) { Remove-InstallPath $dest }
             $backup = Join-Path $previous $file
             if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $dest }
         }
@@ -137,12 +163,20 @@ try {
         Write-Host 'For phone terminals, check mimux doctor and adjust the UDP port if needed. Administrator PowerShell:'
         Write-Host ('New-NetFirewallRule -DisplayName "Mimux terminals" -Direction Inbound -Program "{0}" -Protocol UDP -LocalPort 7681 -Action Allow -Profile Private' -f (Join-Path $bin 'mimux-server.exe'))
     }
+} catch {
+    $installFailed = $true
+    throw
 } finally {
     $env:GITHUB_TOKEN = $token
     if (!$keepBackup) {
-        if ($Update -and $previous -and [IO.File]::Exists((Join-Path $previous 'mimux.exe'))) {
-            Move-Item -LiteralPath (Join-Path $previous 'mimux.exe') -Destination $oldCli
+        try {
+            if ($Update -and $previous -and [IO.File]::Exists((Join-Path $previous 'mimux.exe'))) {
+                Move-Item -LiteralPath (Join-Path $previous 'mimux.exe') -Destination $oldCli
+            }
+            Remove-InstallPath $stage
+        } catch {
+            if (!$installFailed) { throw }
+            Write-Warning "Could not clean up ${stage}: $_"
         }
-        Remove-Item -LiteralPath $stage -Recurse -Force
     }
 }
