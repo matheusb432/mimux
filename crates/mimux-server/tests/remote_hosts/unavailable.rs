@@ -138,18 +138,21 @@ pub(super) async fn wait_for_cause(
 #[tokio::test]
 async fn a_machine_tailscale_holds_as_gone_is_asleep_since_then_and_tried_only_when_asked() {
     let fixture = remote_fixture_with_connection(&["alpha"], false, SKIPPING_TIMERS).await;
-    let answered = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let host = fixture.catalog_host().await;
-            if let Some(pb::remote_host_sessions::Listing::Running(running)) = host.listing {
-                assert_eq!(running.session_names, ["alpha"]);
-                return host.connection.unwrap().last_seen_unix_millis.unwrap();
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let answered = loop {
+        let host = tokio::time::timeout_at(deadline, fixture.catalog_host())
+            .await
+            .expect("remote host did not answer");
+        if let Some(pb::remote_host_sessions::Listing::Running(running)) = host.listing {
+            assert_eq!(running.session_names, ["alpha"]);
+            break host.connection.unwrap().last_seen_unix_millis.unwrap();
         }
-    })
-    .await
-    .unwrap();
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "missing running listing"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let gone_at = jiff::Timestamp::now();
     std::fs::write(
         fixture.sessions.with_extension("offline"),
