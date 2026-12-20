@@ -16,10 +16,29 @@ runs:
         rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
         rustup default 1.100.1
     - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4
+      if: runner.os != 'Windows'
       with:
         version: 2026.11.7
         install: false
         cache: false
+    # The Mise action extracts its Windows archive with unzip, missing on the hosted runner.
+    - name: Install Mise with PowerShell
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $archive = Join-Path $env:RUNNER_TEMP 'mise.zip'
+        $digest = '20065c429f051c55857a62929060cf8659b8e7848c1cae4d6d1c0c9b0727758b'
+        $url = 'https://github.com/jdx/mise/releases/download/v2026.11.7/mise-v2026.11.7-windows-x64.zip'
+        Invoke-WebRequest -Uri $url -OutFile $archive -TimeoutSec 180
+        if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $digest) { throw 'Mise checksum mismatch' }
+        Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+        $bin = Join-Path $env:RUNNER_TEMP 'mise/bin'
+        $data = Join-Path $env:LOCALAPPDATA 'mise'
+        $bin >> $env:GITHUB_PATH
+        (Join-Path $data 'shims') >> $env:GITHUB_PATH
+        "MISE_DATA_DIR=$data" >> $env:GITHUB_ENV
+        "MISE_TRUSTED_CONFIG_PATHS=$env:GITHUB_WORKSPACE" >> $env:GITHUB_ENV
+        'MISE_YES=1' >> $env:GITHUB_ENV
     - name: Install Ubuntu build and runtime libraries
       if: runner.os == 'Linux'
       shell: bash
