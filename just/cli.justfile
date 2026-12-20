@@ -56,10 +56,13 @@ smoke bin_directory port='7681' update_from='':
       local expected_exit=$1 exit_code _
       for _ in $(seq 1 120); do
         if "$mimux" status --json >/dev/null; then exit_code=0; else exit_code=$?; fi
-        [ "$exit_code" -eq "$expected_exit" ] && return 0
+        if [ "$exit_code" -eq "$expected_exit" ]; then
+          # The HTTP listener can become healthy before the local CLI socket accepts requests.
+          if [ "$expected_exit" -ne 0 ] || "$mimux" settings get >/dev/null 2>&1; then return 0; fi
+        fi
         sleep 1
       done
-      echo "status did not exit $expected_exit within 120 seconds" >&2
+      echo "service did not reach the expected state (status $expected_exit) within 120 attempts" >&2
       return 1
     }
 
