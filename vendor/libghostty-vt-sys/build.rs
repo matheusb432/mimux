@@ -87,12 +87,19 @@ fn localize_c_library_definitions(archive: &Path, library_directory: &Path) {
         panic!("failed to create {}: {error}", library_directory.display())
     });
     let names = weak_c_library_definitions(archive);
-    let status = Command::new("objcopy")
-        .args(names.iter().map(|name| format!("--localize-symbol={name}")))
-        .arg(archive)
-        .arg(library_directory.join("libghostty-vt.a"))
-        .status()
-        .unwrap_or_else(|error| panic!("failed to run objcopy from binutils: {error}"));
+    // Ubuntu 24.04's GNU objcopy rejects the absolute member paths in Zig archives.
+    let copy = |tool: &str| {
+        Command::new(tool)
+            .args(names.iter().map(|name| format!("--localize-symbol={name}")))
+            .arg(archive)
+            .arg(library_directory.join("libghostty-vt.a"))
+            .status()
+    };
+    let status = match copy("llvm-objcopy") {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => copy("objcopy"),
+        result => result,
+    }
+    .unwrap_or_else(|error| panic!("failed to run objcopy: {error}"));
     assert!(
         status.success(),
         "objcopy failed with {status} localizing {}",

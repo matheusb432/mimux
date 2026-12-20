@@ -15,6 +15,7 @@ run = "just prepare-build"
 
 [bootstrap.packages]
 "apt:build-essential" = "latest"
+"apt:llvm" = "latest"
 "apt:ca-certificates" = "latest"
 "apt:curl" = "latest"
 "apt:git" = "latest"
