@@ -73,7 +73,8 @@ jobs:
           done
           (cd target/packages && sha256sum -- *.tar.gz > SHA256SUMS)
           sudo loginctl enable-linger "$(id -un)"
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           bash install.sh --from "$PWD/target/packages"
           just --yes cli smoke "$HOME/.local/bin" 7681 "$PWD/target/packages"
