@@ -50,7 +50,7 @@ specifiers = ["0.9.0"]
 
 [tools."cargo:sqlx-cli".options]
 default-features = "false"
-features = "sqlite"
+features = "sqlite sqlx-toml"
 
 [[tools."github:bbqsrc/cargo-ndk"]]
 version = "4.1.2"
