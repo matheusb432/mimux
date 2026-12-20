@@ -34,11 +34,15 @@ runs:
       env:
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          mise install --locked zig cargo-deny
+        fi
+        # A globally configured cargo-binstall becomes a dependency of the locked SQLx install.
+        mise install --locked cargo:sqlx-cli
+        cd "$RUNNER_TEMP"
         mise use --global just@1.59.0 protoc@36.2 cargo-binstall@1.27.0
         mise use --global cargo:cargo-about@0.9.3
-        mise install --locked cargo:sqlx-cli
         if [[ "$RUNNER_OS" == Linux ]]; then
-          mise install --locked zig
           mise use --global cargo:trunk@0.22.1
         fi
         mise reshim

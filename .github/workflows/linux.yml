@@ -34,7 +34,7 @@ jobs:
         run: |
           rustup toolchain install nightly-2026-10-19 --profile minimal --component rustfmt
           echo "RUSTFMT=$(rustup which --toolchain nightly-2026-10-19 rustfmt)" >> "$GITHUB_ENV"
-          mise install --locked cargo-deny
+          cd "$RUNNER_TEMP"
           mise use --global bun@1.4.4 buf@1.75.0 ast-grep@0.51.2 oxlint@1.93.0 \
             rumdl@0.3.4 github:quarylabs/sqruff@0.44.0 cargo:leptosfmt@0.1.33 cargo:cargo-nextest@0.9.154
           mise reshim
