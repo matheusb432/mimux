@@ -7,6 +7,7 @@ pub mod database;
 pub mod fonts;
 pub mod icons;
 pub(crate) mod licenses;
+pub(crate) mod package;
 pub mod schema;
 pub(crate) mod shared_libraries;
 pub mod ship;

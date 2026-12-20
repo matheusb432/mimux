@@ -125,7 +125,8 @@ Compare installed programs' `--version` output with the tag and `git rev-parse -
 ## Release notices
 
 With cargo-about 0.9.3 installed and the dependencies fetched by `cargo fetch --locked`, run `just licenses <target>` for the archive's Rust target. Omitting the target uses the host.
-Copy the contents of `target/licenses/<target>/core/` into the command-line archive and `desktop/` into the desktop archive. Each directory contains `LICENSE`, `THIRD_PARTY_NOTICES` and `THIRD_PARTY_LICENSES`. The sibling directories cover individual programs. The Mimux pair includes the browser compiled for WebAssembly, and pwf includes its Neovim and MCP helpers.
+[The release workflow](../../.github/workflows/release.yml) builds the executables under `target/<target>/release` and runs `just package <target>` to bundle the core notices with the executables and [Neovim plugin](../tasks/installation-and-update.md#neovim) in `target/packages`. For Linux desktop, run `just gui shell-pack` before `just package <target> --desktop` to include the stamped [Mimux Shell](gnome-shell.md) bundle.
+The notices come from `target/licenses/<target>/core/` and `target/licenses/<target>/desktop/`. Each directory contains `LICENSE`, `THIRD_PARTY_NOTICES` and `THIRD_PARTY_LICENSES`. The sibling directories cover individual programs. The Mimux pair includes the browser compiled for WebAssembly, and pwf includes its Neovim and MCP helpers.
 
 The [generator](../../xtask/src/verbs/licenses.rs) scans locked packages offline with [cargo-about policy](../../about.toml) and a [plain-text template](../../about.hbs). Check [MIT credits](../../licenses/mit-credits) against the upstream revision recorded in a crate's `.cargo_vcs_info.json` when the published package lacks its own text. Review the [handwritten notices](../../THIRD_PARTY_NOTICES) and the generator's asset lists when changing bundled files or native libraries.
 To check reproducibility, compare the hashes of the generated files across two runs for the same target.
@@ -153,10 +154,10 @@ mimux-gui's scenes, GTK tests, renderer oracle, and Mimux Shell checks run in a 
 `just pet desktop` runs [the desktop pet's tests](../../crates/mimux-pet/tests/desktop.rs) under these rules, each on its own Xvfb display; the GUI startup check has a private session bus, and the other tests disable bus access.
 
 Linux gates do not compile macOS or Windows conditional code.
-The manually dispatched [macOS](../../.github/workflows/macos.yml) and [Windows](../../.github/workflows/windows.yml) workflows build installed binaries, exercise native lifecycle, and run host tests and Clippy.
-CI and release jobs that compile SQLx queries use the [development database action](../../.github/actions/setup-dev-database/action.yml) after tool installation and before compilation.
-It restores the SQLite file for the runner OS, migration catalogs and setup code, or runs `just infra migrate-dev` on a cache miss.
-[The CLI smoke recipe](../../just/cli.justfile) replaces user service registration and autostart; use disposable hosts for it.
+The [Linux workflow](../../.github/workflows/linux.yml) runs the workspace gates on main and release tags.
+The [Windows workflow](../../.github/workflows/windows.yml) runs as part of a tagged release. It tests the packaged service and CLI on a disposable runner. The [macOS workflow](../../.github/workflows/macos.yml) runs on manual dispatch.
+The [development database action](../../.github/actions/setup-dev-database/action.yml) runs `just infra migrate-dev` on tags. Other runs can reuse a database cached for the runner OS, migration catalogs and setup code.
+[The CLI smoke recipe](../../just/cli.justfile) replaces user service registration and autostart; use disposable hosts for it. Pass the release directory containing the archive and `SHA256SUMS` after the binary directory and port to check service restart and settings retention through an update.
 [The install recipe's test](../../xtask/tests/install_recipe.rs) runs the root `install` recipe with stand-ins for the commands it runs, which covers its choice of components and where it puts them; check a change to its build by installing into a disposable `HOME`, with its `XDG_*` directories beneath it, and a disposable `--prefix`; pass the real `CARGO_HOME`, `RUSTUP_HOME`, and `XDG_CACHE_HOME` through, so the build reuses the toolchain and caches, and leave the session's display and bus variables out.
 
 ## Benchmarks

@@ -4,6 +4,25 @@
 
 Append `-h` or `--help` to any command, for example `pwf task add --help`.
 
+## Neovim
+
+The core release includes the Lua plugin in `pwf-runtime/`. Put `pwf-nvim` and `fzf` on your PATH.
+With lazy.nvim, add this plugin specification for the directory the installer creates.
+
+```lua
+{
+  dir = vim.fn.has("win32") == 1
+    and vim.env.LOCALAPPDATA .. "/Programs/mimux/pwf-runtime"
+    or (vim.env.XDG_DATA_HOME or vim.env.HOME .. "/.local/share") .. "/pwf/runtime",
+  name = "pwf",
+  dependencies = { "ibhagwan/fzf-lua" },
+  cmd = "Pwf",
+}
+```
+
+For a source build, set `dir` to the checkout's `crates/pwf-nvim/runtime`.
+Start the server and run `:Pwf tasks` or `:Pwf notes` in Neovim.
+
 ## Data and config
 
 Project registrations live in mimux's database. Tasks and study notes stay in their configured Markdown directories. The CLI calls the server through a Unix socket or a Windows named pipe.

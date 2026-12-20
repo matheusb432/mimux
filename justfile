@@ -28,6 +28,11 @@ build *args:
 licenses target=`rustc --print host-tuple`:
     @cargo run --locked --quiet -p xtask -- licenses "$1"
 
+# Archive release binaries from target/<target>/release with their generated notices.
+[group('build')]
+package target *options:
+    @cargo run --locked --quiet -p xtask -- package "$@"
+
 # Build only the Leptos client.
 [group('build')]
 build-client *args:

@@ -42,6 +42,7 @@ fn run(cli: cli::Cli) -> Result<()> {
         cli::Command::Up(args) => verbs::up::exec(&root, &args),
         cli::Command::UpdateFonts => verbs::fonts::exec(&root),
         cli::Command::Licenses { target } => verbs::licenses::exec(&root, &target),
+        cli::Command::Package { target, desktop } => verbs::package::exec(&root, target, desktop),
         cli::Command::Styles => verbs::styles::exec(&root),
         cli::Command::Icons => verbs::icons::exec(&root),
     }

@@ -1,0 +1,136 @@
+name: Draft release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  client:
+    if: github.repository == 'matheusb432/mimux'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build
+      - run: just frontend build --release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: client
+          path: crates/mimux-server/browser-dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  linux:
+    if: github.repository == 'matheusb432/mimux'
+    needs: client
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      TARGET: ${{ matrix.target }}
+      GLIBC_BASELINE: "2.35"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: client
+          path: crates/mimux-server/browser-dist
+      - uses: ./.github/actions/setup-dev-database
+      - name: Build core for the supported glibc baseline
+        run: |
+          cargo install --locked cargo-zigbuild --version 0.25.1
+          cargo zigbuild --locked --release --target "$TARGET.$GLIBC_BASELINE" \
+            -p mimux -p gtl-cli -p pwf-app --features pwf-app/nvim,pwf-app/mcp
+          just licenses "$TARGET"
+          just package "$TARGET"
+      - name: Check linked symbols and exercise the extracted core
+        run: |
+          mkdir core
+          tar -xzf target/packages/mimux-*-"$TARGET".tar.gz -C core
+          for program in core/*; do
+            [[ -f $program && -x $program ]] || continue
+            highest=$(readelf --version-info "$program" | grep -oE 'GLIBC_[0-9.]+' | sort -V | tail -1)
+            echo "$program requires $highest"
+            printf '%s\n' "$highest" "GLIBC_$GLIBC_BASELINE" | sort -V -C
+          done
+          (cd target/packages && sha256sum -- *.tar.gz > SHA256SUMS)
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          bash install.sh --from "$PWD/target/packages"
+          just --yes cli smoke "$HOME/.local/bin" 7681 "$PWD/target/packages"
+      - name: Build desktop against Ubuntu libraries
+        run: |
+          just fetch-ghostty-vt
+          cargo build --release --locked --target "$TARGET" -p mimux-gui -p mimux-pet
+          just gui shell-pack
+          just package "$TARGET" --desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-${{ matrix.target }}
+          path: target/packages/*.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    if: github.repository == 'matheusb432/mimux'
+    needs: client
+    uses: ./.github/workflows/windows.yml
+
+  draft:
+    if: github.repository == 'matheusb432/mimux'
+    needs: [linux, windows]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            install.sh
+            install.ps1
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: linux-*
+          path: packages
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows
+          path: packages
+      - name: Attach checksummed packages and installers to a draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp install.sh install.ps1 packages/
+          cd packages
+          files=(install.sh install.ps1)
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            files+=("mimux-${GITHUB_REF_NAME#v}-$target.tar.gz" "mimux-desktop-${GITHUB_REF_NAME#v}-$target.tar.gz")
+          done
+          files+=("mimux-${GITHUB_REF_NAME#v}-x86_64-pc-windows-msvc.zip")
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --draft --title "$GITHUB_REF_NAME" --generate-notes SHA256SUMS "${files[@]}"

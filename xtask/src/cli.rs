@@ -47,6 +47,12 @@ pub enum Command {
     UpdateFonts,
     /// Generate the notices shipped with each release artifact.
     Licenses { target: String },
+    /// Package release binaries and notices for one platform.
+    Package {
+        target: crate::verbs::package::Target,
+        #[arg(long)]
+        desktop: bool,
+    },
     /// Compile the client SCSS stylesheet with the native Rust compiler.
     Styles,
     /// Rasterize the hand-authored SVG icon into its committed PWA PNGs.

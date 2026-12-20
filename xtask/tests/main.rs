@@ -5,5 +5,6 @@ mod android_update;
 mod check_structure;
 mod cli;
 mod install_recipe;
+mod package;
 mod styles;
 mod zig_cc;

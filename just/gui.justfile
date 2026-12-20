@@ -469,22 +469,49 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
     column -t -s $'\t' "$output/summary.tsv"
     exit "$status"
 
+[linux]
+[script('bash')]
+_stage-shell staging:
+    set -Eeuo pipefail
+    staging="$1"
+    uuid=mimux-shell@mimux.github.io
+    source="gnome-shell/$uuid"
+    # The installed build names its sources, so a running GNOME Shell can tell an older one.
+    build=$(cd gnome-shell && find "$uuid" -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
+    cp -r "$source/." "$staging/"
+    jq --arg build "$build" '. + {"mimux-build": $build}' "$source/metadata.json" >"$staging/metadata.json"
+
+# Pack Mimux Shell into the desktop release's extension bundle.
+[linux]
+[script('bash')]
+shell-pack:
+    set -Eeuo pipefail
+    mkdir -p target
+    staging=$(mktemp -d "$PWD/target/shell.XXXXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    just gui _stage-shell "$staging"
+    cd "$staging"
+    extra=(--extra-source=policy)
+    for file in *.js; do
+        if [[ $file != extension.js ]]; then extra+=("--extra-source=$file"); fi
+    done
+    for file in schemas/*.gschema.xml; do extra+=("--schema=$file"); done
+    gnome-extensions pack "${extra[@]}" .
+    mv ./*.shell-extension.zip ../mimux-shell.zip
+
 # Install Mimux Shell, the GNOME Shell extension that docks and toggles the quake, into the user's GNOME Shell extensions with its schema compiled, and say whether the running GNOME Shell needs a re-login to load it; enabling it is left to the user. `just install` runs it where GNOME Shell is installed.
 [linux]
 [script('bash')]
 shell-install:
     set -Eeuo pipefail
     uuid=mimux-shell@mimux.github.io
-    source="gnome-shell/$uuid"
     extensions="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions"
     target="$extensions/$uuid"
-    # The installed build names its sources, so a running GNOME Shell can tell an older one.
-    build=$(cd gnome-shell && find "$uuid" -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
     mkdir -p "$extensions"
     staging=$(mktemp -d "$extensions/.$uuid.XXXXXX")
     trap 'rm -rf "$staging"' EXIT
-    cp -r "$source/." "$staging/"
-    jq --arg build "$build" '. + {"mimux-build": $build}' "$source/metadata.json" >"$staging/metadata.json"
+    just gui _stage-shell "$staging"
+    build=$(jq -r '."mimux-build"' "$staging/metadata.json")
     glib-compile-schemas --strict "$staging/schemas"
     chmod 755 "$staging"
     rm -rf "$target"
