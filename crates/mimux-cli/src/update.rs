@@ -184,29 +184,30 @@ fn restart_desktop(directory: &std::path::Path, port: ConfiguredServerPort, outc
         ("GITHUB_TOKEN", String::new()),
     ];
     let runner = CommandRunner::new(Duration::from_secs(60));
-    let execute = |program: &std::path::Path, args: &[String]| -> Result<String, String> {
-        let output = runner
-            .run(program, args, &environment)
-            .map_err(|error| error.to_string())?;
-        if output.status.success() {
-            Ok(output.stdout)
-        } else {
-            Err(output.diagnostic())
-        }
-    };
+    let run_desktop_command =
+        |program: &std::path::Path, args: &[String]| -> Result<String, String> {
+            let output = runner
+                .run(program, args, &environment)
+                .map_err(|error| error.to_string())?;
+            if output.status.success() {
+                Ok(output.stdout)
+            } else {
+                Err(output.diagnostic())
+            }
+        };
     // An SSH shell can see a running window through the bus but lack a display to reopen it.
     let restart = |window: &str| -> Result<(), String> {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
             return Ok(());
         }
         let running = || {
-            execute(&gui, &[window.to_owned(), "status".to_owned()])
+            run_desktop_command(&gui, &[window.to_owned(), "status".to_owned()])
                 .map(|status| status.contains(" (pid "))
         };
         if !running()? {
             return Ok(());
         }
-        execute(&gui, &[window.to_owned(), "stop".to_owned()])?;
+        run_desktop_command(&gui, &[window.to_owned(), "stop".to_owned()])?;
         let mut child = Command::new(&gui)
             .args([window, "--background"])
             .env("MIMUX_PORT", port.to_string())
@@ -235,7 +236,7 @@ fn restart_desktop(directory: &std::path::Path, port: ConfiguredServerPort, outc
         ("Ask", restart("ask")),
         (
             "Mimo",
-            execute(&directory.join("mimux-pet"), &["restart".to_owned()]).map(|_| ()),
+            run_desktop_command(&directory.join("mimux-pet"), &["restart".to_owned()]).map(|_| ()),
         ),
     ] {
         if let Err(error) = result {
