@@ -2,9 +2,9 @@
 
 ## Installing
 
-Mimux is available [from source](#building-from-source). The first GitHub Release will target Linux (x86_64 and ARM64, via `install.sh`) and Windows 11 (x86_64, via `install.ps1`). The archives and installers are still in development. macOS downloads are planned for later.
+For Linux (x86-64 or ARM64) and Windows 11 (x86-64), see [installing, upgrading and removing a release](release-installation.md). You can also [build from source](#building-from-source), including on macOS.
 
-| Component | Source recipe | Planned first release | What you need to run it |
+| Component | Source recipe | Release archive | What you need to run it |
 | -- | -- | -- | -- |
 | `mimux` and `mimux-server`, including the browser client | `just install cli` on Linux, Windows 11 or macOS | Linux and Windows core archive | A systemd user session on Linux, Task Scheduler with the user signed in on Windows, or a macOS login session for launchd |
 | [Git tools](git/installation-and-update.md) (`gtl` and `git-tools`) | `just install gtl` on Linux | Linux and Windows core archive | A running Mimux server and Git. The [graphical diff viewer](gui/git.md) needs mimux-gui. |
@@ -191,6 +191,16 @@ Purge lists the paths it found and asks for confirmation. Pass `--yes` to skip t
 
 It keeps the configuration file that `MIMUX_CONFIG` names outside those folders; gtl's `git-tools` data folder, which holds the git module's artifacts and diffs; and the `mimux` and `mimux-server` executables, whose paths it prints for you to delete. What you added yourself stays as well: the file `mimux tmux config` printed and the line that sources it, and a Windows Defender Firewall rule, which `Remove-NetFirewallRule -DisplayName "Mimux terminals"` removes for the example above. On Linux, the other components `just install` adds keep their files: mimux-gui's launcher entries `io.github.mimux.Gui*.desktop` in `~/.local/share/applications` and their icons `io.github.mimux.Mimux*.svg` in `~/.local/share/icons/hicolor/scalable/apps`, Mimux Shell in `~/.local/share/gnome-shell/extensions/mimux-shell@mimux.github.io`, and Mimo's state in `~/.local/state/mimux-pet`.
 
+## Release rehearsal
+
+Use clean test machines with disposable accounts for each target in the [installation table](#installing). [Download two successive releases](release-installation.md#choose-a-release-or-use-local-files) to separate folders. Install from the first, then upgrade from the second.
+
+1. Follow the [README](../README.md#install-on-your-computer) from a sample project directory. On Linux, include `--desktop` and choose tmux. Verify that Mimux Shell installs in a GNOME session and skips installation on another desktop.
+2. Confirm `mimux status` reports a healthy server. On Linux, launch `mimux-gui` on a [private display](agents/verification.md#native-platforms) and open the project terminal.
+3. Pair a phone through Tailscale and run a command in the project's terminal. Confirm the response arrives on the phone and the phone appears in `mimux devices list`.
+4. In the disposable account, create empty `.claude` and `.codex` directories in the home folder. [Install the hooks and MCP servers](README.md#connect-claude-code-or-codex) and verify both registrations with the dry run.
+5. Upgrade. Check `mimux --version`, `mimux-server --version` and `mimux status`. Reopen the project from the same phone and run a command without pairing again. Record the versions, platform, results and any steps that required instructions outside the README.
+
 ## Common smoke test
 
 Run this sequence after installing both binaries from the same build:
@@ -207,7 +217,7 @@ mimux autostart disable
 
 The first status is stopped, the second is healthy and loopback-only, and the final autostart state is disabled. Start Mimux once before the autostart commands so the server can create and migrate the database.
 
-`just --yes cli smoke <bin-directory>` runs this sequence against installed executables and also checks that the server serves the embedded client; then it runs `mimux uninstall` and checks that `mimux up` fails because no service is registered. It replaces and then removes the current user's Mimux service registration, Tailscale Serve mapping, and agent hooks, so run it only on disposable hosts such as CI runners and test VMs. The manually dispatched `macos` and `windows` GitHub workflows build from the checkout, install into `.artifacts/install`, run the smoke test, upload the executables, and run the tests and Clippy on that platform.
+`just --yes cli smoke <bin-directory>` runs this sequence against installed executables and also checks that the server serves the embedded client; then it runs `mimux uninstall` and checks that `mimux up` fails because no service is registered. It replaces and then removes the current user's Mimux service registration, Tailscale Serve mapping, and agent hooks, so run it only on disposable hosts such as CI runners and test VMs. The [Windows workflow](../.github/workflows/windows.yml) exercises the packaged binaries. The [macOS workflow](../.github/workflows/macos.yml) tests a source build.
 
 ## macOS runtime verification
 
