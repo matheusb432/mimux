@@ -80,7 +80,7 @@ smoke bin_directory port='7681' update_from='':
       "$mimux" status --json | jq -e --argjson previous "$previous_pid" '.pid != null and .pid != $previous'
       "$mimux" settings get | jq -e '.file_icon_theme == "material"'
       if [[ ${GITHUB_REF_TYPE:-} == tag ]]; then
-        build="${GITHUB_REF_NAME#v} ($MIMUX_BUILD_COMMIT)"
+        build="$MIMUX_RELEASE_VERSION ($MIMUX_BUILD_COMMIT)"
         [[ $("$mimux" --version | tr -d '\r') == "mimux $build" ]]
         [[ $("$server" --version | tr -d '\r') == "mimux-server $build" ]]
       fi
