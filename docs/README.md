@@ -6,6 +6,7 @@ Start with [installation and setup](platform-installation.md), then [set up priv
 | --- | --- |
 | Phone | [Terminal controls and Git push](phone-controls.md) · [Android wake relay](android.md) · [Terminal notifications](terminal-notifications.md) |
 | Desktop | [Linux terminal](gui.md) · [Mimux Shell for GNOME](gui/quake.md#mimux-shell) · [Desktop pet](pet.md) |
+| Agents | [Coordinate two agents with Mimux and pwf](agent-orchestration.md) |
 | Tasks with pwf | [Setup](tasks/installation-and-update.md) · [Create and manage tasks](tasks/tasks.md) |
 | Git with gtl | [Setup](git/installation-and-update.md) · [Git workflows](git/git-workflows.md) · [Review diffs](git/diffs.md) |
 | Configuration | [Server configuration and log paths](platform-installation.md#platform-ownership) · [Terminal settings and themes](gui/configuration.md) · [Local apps](apps.md) |

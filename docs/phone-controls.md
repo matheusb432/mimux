@@ -46,12 +46,10 @@ If you need to [switch to herdr-core](platform-installation.md#switching-lifecyc
    | push | Direct text, `git push`, **Press Enter after text** | Blue Save |
 
    With **Press Enter after text** on, the button immediately submits the command to the foreground program. Leave it off if you want to inspect the command before pressing Enter.
-
-2. Open Atlas. Tap the gear at the end of the tab row and open **Project settings → Terminal layout → New layout**. Give it a name such as **Atlas**. Keep the existing **Command palette menu**.
+2. Open Atlas. Tap the gear at the end of the tab row and open **Project settings → Terminal layout → New layout**. Give it a name such as **Atlas**. Choose an existing **Command palette menu** and **Keybar**, then tap **Save** to open the layout editor.
 3. In **Keybar**, choose **Change keybar → New keybar**. Add these actions from left to right, then tap **Save keybar**.
 
    `Alt + W` · `gtl` · `push` · `Ctrl + J` · `Escape` · `Tab` · `Control` · `Alt` · `Home` · `End` · `Paste clipboard`
-
 4. Open **Controls → Change controls → New arrangement → Arrange controls**. Use **Add control** to place each item and drag it into position.
 
    | Keyboard state | Placement |
@@ -59,7 +57,7 @@ If you need to [switch to herdr-core](platform-installation.md#switching-lifecyc
    | Keyboard hidden | Blue push above gtl on the left, violet Alt + W on the right, green Enter at bottom right |
    | Keyboard shown | **Arrow keys** at bottom left |
 
-5. Tap **Save both keyboard variants**. Save the layout, select it for Atlas and save the project settings. Open its terminal. With the keyboard shown, check the keybar above it and the row of arrows. Hide the keyboard and look for the blue save and green check buttons.
+5. Tap **Save both keyboard variants**. Go back to the project settings, confirm the new layout is selected and save the project. Open its terminal. With the keyboard shown, check the keybar above it and the row of arrows. Hide the keyboard and look for the blue save and green check buttons.
 6. Run `claude` in Atlas. Ask it to run `git status -sb` and tell you how many commits are ready to push. Expect one.
 
 ## Review and push
