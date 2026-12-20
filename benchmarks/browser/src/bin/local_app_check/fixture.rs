@@ -209,6 +209,10 @@ impl Fixture {
         })
     }
 
+    pub(super) fn uses_stand_in(&self) -> bool {
+        !self.adapter.arguments.is_empty()
+    }
+
     pub(super) fn project(&self, name: &str) -> PathBuf {
         project_folder(self.root.path(), name)
     }

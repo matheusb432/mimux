@@ -42,7 +42,7 @@ pub(crate) enum ComputerOffer {
     Wake { allowed: bool },
     /// A wake went out `elapsed` ago; `percent` of the usual wait has passed.
     Waking { elapsed: Duration, percent: u8 },
-    /// It did not answer within `waited` of its wake; Try again sends another.
+    /// It did not answer within `waited` of its wake; Wake sends another.
     Failed { waited: Duration, allowed: bool },
 }
 
@@ -126,7 +126,7 @@ pub(crate) fn computer_card(
     }
 }
 
-fn percent_of_usual_wait(elapsed: Duration) -> u8 {
+pub(crate) fn percent_of_usual_wait(elapsed: Duration) -> u8 {
     let percent = elapsed.as_millis().saturating_mul(100) / PHONE_WAKE_DURATION_TYPICAL.as_millis();
     u8::try_from(percent.min(100)).unwrap_or(100)
 }

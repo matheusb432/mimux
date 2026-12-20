@@ -545,6 +545,26 @@ pub fn host_wake_label(locale: Locale, host: &str) -> String {
     td_string!(locale, host_wake.wake, host = host)
 }
 
+/// The expected wait while a computer wakes through the workspace or the home phone.
+#[must_use]
+pub fn host_wake_waiting_message(
+    locale: Locale,
+    host: &str,
+    elapsed: std::time::Duration,
+) -> String {
+    if elapsed >= REMOTE_HOST_WAKE_DURATION_USUAL {
+        let minutes = REMOTE_HOST_WAKE_WAIT_MAX.as_secs() / 60;
+        td_string!(locale, host_wake.waiting_long, host = host, count = minutes)
+    } else {
+        td_string!(
+            locale,
+            host_wake.waiting,
+            host = host,
+            seconds = REMOTE_HOST_WAKE_DURATION_USUAL.as_secs()
+        )
+    }
+}
+
 /// Says in `locale` how waking `host` goes at `now`, which `sender`, the box asked to send its
 /// wake packet, was asked for, such as "Waking tower… usually about 30 s"; a refusal names
 /// `waker`, another box that can wake `host`, when there is one.
@@ -560,19 +580,9 @@ pub fn host_wake_progress_message(
     let minutes = REMOTE_HOST_WAKE_WAIT_MAX.as_secs() / 60;
     match progress {
         RemoteHostWakeProgress::Sending => td_string!(locale, host_wake.sending, host = host),
-        RemoteHostWakeProgress::Waiting { .. }
-            if progress
-                .waited(now)
-                .is_some_and(|waited| waited >= REMOTE_HOST_WAKE_DURATION_USUAL) =>
-        {
-            td_string!(locale, host_wake.waiting_long, host = host, count = minutes)
+        RemoteHostWakeProgress::Waiting { .. } => {
+            host_wake_waiting_message(locale, host, progress.waited(now).unwrap_or_default())
         }
-        RemoteHostWakeProgress::Waiting { .. } => td_string!(
-            locale,
-            host_wake.waiting,
-            host = host,
-            seconds = REMOTE_HOST_WAKE_DURATION_USUAL.as_secs()
-        ),
         RemoteHostWakeProgress::Answered => td_string!(locale, host_wake.answered, host = host),
         RemoteHostWakeProgress::Refused(refusal) => {
             host_wake_refusal_message(locale, host, sender, waker, refusal)

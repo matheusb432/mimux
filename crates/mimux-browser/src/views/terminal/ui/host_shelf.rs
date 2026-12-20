@@ -337,13 +337,9 @@ pub(in crate::views::terminal) fn HostShelfSheetView(rail: Memo<TerminalRail>) -
                             <HostShelfGroup tab sheet />
                         </For>
                     </section>
-                    <HostWakeAction
-                        host=Signal::derive(move || {
-                            shelf
-                                .with(|shelf| shelf.as_ref().map(|shelf| shelf.host.host().clone()))
-                        })
-                        variant=ButtonVariant::Secondary
-                    />
+                    <HostWakeAction host=Signal::derive(move || {
+                        shelf.with(|shelf| shelf.as_ref().map(|shelf| shelf.host.host().clone()))
+                    }) />
                     <HostShelfCheckAgain sheet host_name />
                 </div>
             </DialogSheet>

@@ -79,8 +79,9 @@ Opening an item matched to a project shows that project's most recently shown co
 Mimux and the app page exchange `postMessage` objects with a `mimux` field that identifies the message type. [The frame](../../crates/mimux-browser/src/views/apps/app_frame.rs) accepts app messages from its own window. Apps can omit this exchange.
 
 - `{"mimux": "location", "link": <link>}` from the page says where it is; a link that passes the link rules becomes the place's link by replacing the route, so a reload or a resumed PWA opens there.
+- A visible app can open [Computers](../connections.md#waking-through-the-home-phone) with `{"mimux": "computers"}`. The user chooses which computer to wake there.
 - The app sends `{"mimux": "expired"}` when a request returns `410`, for example after a server restart clears in-memory grants. Mimux remounts the frame at its last link. If another expiration message arrives within a minute of that remount, Mimux reports repeated expiration and offers Retry.
-- Mimux sends `{"mimux": "visibility", "visible": <bool>}` after each document load and whenever visibility changes. The value is `true` when the page is visible and the frame is on screen, either in the current context’s section or on the standalone app screen. Mimux uses the target origin `*` because the frame has an opaque origin. CSS can hide a mounted frame while its `document.visibilityState` still reports it as visible. The message lets the app pause work when that happens.
+- Mimux sends `{"mimux": "visibility", "visible": <bool>, "computers": <label>}` after each document load and when visibility or language changes. The `computers` string supplies the localized shortcut label and advertises support for opening Computers. The `visible` flag is `true` when the page is visible and the frame is on screen, either in the current context’s section or on the standalone app screen. Mimux uses the target origin `*` because the frame has an opaque origin. CSS can hide a mounted frame while its `document.visibilityState` still reports it as visible. The message lets the app pause work when that happens.
 
 ## Items feeds
 

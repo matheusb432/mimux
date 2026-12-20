@@ -1635,8 +1635,6 @@
     "waking": "Waking",
     "didnt_wake": "Didn't wake",
     "woke_in": "Woke in {{ seconds }} s",
-    "wake": "Wake {{ computer }}",
-    "waking_usually": "Waking {{ computer }}… usually about {{ seconds }} s",
     "elapsed": "{{ seconds }} s",
     "no_answer_after": "No answer after {{ minutes }} min",
     "check_plugged_in": "Check that {{ computer }} is plugged in and its network cable is connected, then try again.",

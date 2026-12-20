@@ -297,7 +297,13 @@ async fn list_page(State(served): State<Served>, headers: HeaderMap) -> Response
             escape_html(&item.title)
         );
     }
-    page("Waiting", &format!(r#"<ul id="waiting">{rows}</ul>"#), "")
+    page(
+        "Waiting",
+        &format!(
+            r#"<ul id="waiting">{rows}</ul><button onclick="parent.postMessage({{mimux:'computers'}}, '*')">Computers</button>"#
+        ),
+        "",
+    )
 }
 
 async fn item_page(

@@ -1635,8 +1635,6 @@
     "waking": "Acordando",
     "didnt_wake": "Não acordou",
     "woke_in": "Acordou em {{ seconds }} s",
-    "wake": "Acordar {{ computer }}",
-    "waking_usually": "Acordando {{ computer }}… costuma levar uns {{ seconds }} s",
     "elapsed": "{{ seconds }} s",
     "no_answer_after": "Sem resposta após {{ minutes }} min",
     "check_plugged_in": "Verifique se {{ computer }} está na tomada e com o cabo de rede conectado, e tente de novo.",

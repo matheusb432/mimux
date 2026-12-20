@@ -256,7 +256,23 @@ impl Check<'_> {
                 .await
                 .with_context(|| format!("birdsong's list leaves out {}", foreign.title))?;
         }
-        self.screenshot("01-birdsong-tab").await
+        self.screenshot("01-birdsong-tab").await?;
+        if self.fixture.uses_stand_in() {
+            list.get_by_role(AriaRole::Button, Some(named("Computers")))
+                .click(None)
+                .await?;
+            expect_page(self.page)
+                .to_have_url(&self.server.url("/home-phone"))
+                .await?;
+            self.page
+                .locator(handles::APP_BAR_NAVIGATION.selector())
+                .click(None)
+                .await?;
+            expect(item_link(&list, DAWN_CHORUS))
+                .to_be_visible()
+                .await?;
+        }
+        Ok(())
     }
 
     /// In an app of its own that holds only its pairing cookie, the running app's frame reopens

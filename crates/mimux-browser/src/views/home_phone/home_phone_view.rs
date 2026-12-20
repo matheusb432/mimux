@@ -8,7 +8,7 @@ use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
     RemoteHostTime,
     phone_computer_list::{PhoneComputerKind, PhoneComputerName},
-    phone_relay::{PHONE_WAKE_DURATION_TYPICAL, PhoneNetwork},
+    phone_relay::PhoneNetwork,
 };
 use mimux_transport::Millis;
 use mimux_ui_contracts::test_ids;
@@ -37,7 +37,7 @@ use crate::{
     },
     views::connections::{
         connection_status_mark::{ConnectionDetailsPresentation, ConnectionStatusDetails},
-        host_wake_action::HostWakeAction,
+        host_wake_action::{HostWakeAction, WakeButton, WakeProgress},
     },
 };
 
@@ -416,10 +416,7 @@ fn ComputerRow(
                                 Some(host) => {
                                     view! {
                                         <div class="home-phone-actions">
-                                            <HostWakeAction
-                                                host=Signal::stored(Some(host))
-                                                with_icon=true
-                                            />
+                                            <HostWakeAction host=Signal::stored(Some(host)) />
                                         </div>
                                     }
                                         .into_any()
@@ -473,50 +470,19 @@ fn ComputerAction(
         ComputerOffer::Nothing => ().into_any(),
         ComputerOffer::Wake { allowed } => view! {
             <div class="home-phone-actions">
-                <Button
-                    variant=ButtonVariant::Primary
+                <WakeButton
+                    computer=Signal::stored(computer)
                     disabled=!allowed
                     loading=asking
                     test_id=test_ids::HOME_PHONE_WAKE.value()
                     on_click=wake
-                >
-                    <LucideIcon icon=icondata::LuPower size=18 />
-                    <span>{td_string!(locale, home_phone.wake, computer = computer.as_str())}</span>
-                </Button>
+                />
             </div>
         }
         .into_any(),
-        ComputerOffer::Waking { elapsed, percent } => view! {
-            <div class="home-phone-waking" data-testid=test_ids::HOME_PHONE_WAKING.value()>
-                <div
-                    class="home-phone-progress"
-                    role="progressbar"
-                    aria-label=computer.clone()
-                    aria-valuemin="0"
-                    aria-valuemax="100"
-                    aria-valuenow=percent.to_string()
-                >
-                    <span style:transform=format!(
-                        "translateX({}%)",
-                        i16::from(percent) - 100,
-                    )></span>
-                </div>
-                <p class="home-phone-waking-line">
-                    <span>
-                        {td_string!(
-                            locale,
-                            home_phone.waking_usually,
-                            computer = computer.as_str(),
-                            seconds = PHONE_WAKE_DURATION_TYPICAL.as_secs()
-                        )}
-                    </span>
-                    <strong>
-                        {td_string!(locale, home_phone.elapsed, seconds = elapsed.as_secs())}
-                    </strong>
-                </p>
-            </div>
+        ComputerOffer::Waking { elapsed, percent } => {
+            view! { <WakeProgress computer elapsed percent /> }.into_any()
         }
-        .into_any(),
         ComputerOffer::Failed { waited, allowed } => view! {
             <div class="home-phone-failed" role="alert">
                 <p class="home-phone-failed-title">
@@ -528,16 +494,13 @@ fn ComputerAction(
                     {td_string!(locale, home_phone.check_plugged_in, computer = computer.as_str())}
                 </p>
                 <div class="home-phone-actions">
-                    <Button
-                        variant=ButtonVariant::Secondary
+                    <WakeButton
+                        computer=Signal::stored(computer)
                         disabled=!allowed
                         loading=asking
                         test_id=test_ids::HOME_PHONE_WAKE.value()
                         on_click=wake
-                    >
-                        <LucideIcon icon=icondata::LuRefreshCw size=18 />
-                        <span>{t_string!(i18n, home_phone.try_again)}</span>
-                    </Button>
+                    />
                 </div>
             </div>
         }

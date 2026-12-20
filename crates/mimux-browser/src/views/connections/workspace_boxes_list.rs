@@ -3,10 +3,9 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_models::{RemoteHost, connections::ConnectionOrigin};
+use mimux_models::connections::ConnectionOrigin;
 
 use super::{
-    host_wake_action::HostWakeAction,
     version_notice::{VersionMismatch, VersionRemedy},
     workspace_boxes::{BoxReachability, WorkspaceBox},
 };
@@ -149,16 +148,6 @@ fn WorkspaceBoxEntry(
                     Some(view! { <p class="connection-error">{summary}</p> })
                 }}
                 <p class="connection-description">{known.origin.as_str().to_owned()}</p>
-                <HostWakeAction
-                    host=Signal::derive({
-                        let machine = known.machine.clone();
-                        move || {
-                            let machine = machine.as_ref().filter(|_| !in_use.get())?;
-                            RemoteHost::try_new(machine.to_string()).ok()
-                        }
-                    })
-                    variant=ButtonVariant::Secondary
-                />
             </div>
             <Show when=move || can_use.get()>
                 <div class="connection-device-actions">

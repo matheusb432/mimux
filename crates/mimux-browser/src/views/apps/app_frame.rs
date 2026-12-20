@@ -67,6 +67,7 @@ enum AppFrameReport {
     Location(AppLink),
     /// A request answered `410`, so the frame needs a new grant.
     Expired,
+    Computers,
 }
 
 /// The report a message carries, when it came from the frame's own window and holds a report
@@ -83,6 +84,7 @@ fn frame_report(
         LOCATION_REPORT_KIND => AppLink::try_new(link?.to_owned())
             .ok()
             .map(AppFrameReport::Location),
+        "computers" => Some(AppFrameReport::Computers),
         EXPIRY_REPORT_KIND => Some(AppFrameReport::Expired),
         _ => None,
     }
@@ -206,13 +208,17 @@ enum AppFrameMessageValue {
 }
 
 /// The fields of the message that tells the frame's page whether the user sees the frame.
-const fn visibility_message_fields(visible: bool) -> [(&'static str, AppFrameMessageValue); 2] {
+const fn visibility_message_fields(
+    visible: bool,
+    computers: &'static str,
+) -> [(&'static str, AppFrameMessageValue); 3] {
     [
         (
             MESSAGE_KIND_FIELD,
             AppFrameMessageValue::Text(VISIBILITY_MESSAGE_KIND),
         ),
         (VISIBILITY_FIELD, AppFrameMessageValue::Flag(visible)),
+        ("computers", AppFrameMessageValue::Text(computers)),
     ]
 }
 
@@ -467,7 +473,7 @@ fn retry_transient_failures(
 }
 
 /// Tells the frame's page whether the user sees it, which the page may use to pause its work.
-fn post_visibility(frame_ref: NodeRef<leptos::html::Iframe>, visible: bool) {
+fn post_visibility(frame_ref: NodeRef<leptos::html::Iframe>, visible: bool, locale: Locale) {
     let Some(window) = frame_ref
         .get_untracked()
         .and_then(|element| element.content_window())
@@ -475,7 +481,9 @@ fn post_visibility(frame_ref: NodeRef<leptos::html::Iframe>, visible: bool) {
         return;
     };
     let message = js_sys::Object::new();
-    for (field, value) in visibility_message_fields(visible) {
+    for (field, value) in
+        visibility_message_fields(visible, td_string!(locale, connections.computers))
+    {
         let value = match value {
             AppFrameMessageValue::Text(text) => JsValue::from_str(text),
             AppFrameMessageValue::Flag(flag) => JsValue::from_bool(flag),
@@ -528,7 +536,9 @@ fn listen_for_frame_reports(
     frame_ref: NodeRef<leptos::html::Iframe>,
     on_location: Callback<AppLink>,
     mount: Callback<(AppLink, bool)>,
+    on_screen: Memo<bool>,
 ) {
+    let open_computers = crate::views::home_phone::home_phone_view::use_open_home_phone();
     let _ = use_event_listener(window(), leptos::ev::message, move |event| {
         let from_frame = frame_ref.get_untracked().is_some_and(|element| {
             event
@@ -553,6 +563,11 @@ fn listen_for_frame_reports(
             Some(AppFrameReport::Location(reported)) => {
                 frame.note_link(&reported);
                 on_location.run(reported);
+            }
+            Some(AppFrameReport::Computers) => {
+                if on_screen.get_untracked() {
+                    open_computers();
+                }
             }
             Some(AppFrameReport::Expired) => remount_on_expiry(frame, mount),
             None => {}
@@ -626,8 +641,9 @@ pub(crate) fn AppFrame(
     remount_when_seen_late(frame, on_screen, mount);
     remount_after_gateway_changes(frame, mount);
     let retry = retry_transient_failures(frame, on_screen, mount);
-    listen_for_frame_reports(frame, frame_ref, on_location, mount);
-    Effect::new(move |_| post_visibility(frame_ref, on_screen.get()));
+    listen_for_frame_reports(frame, frame_ref, on_location, mount, on_screen);
+    let i18n = use_i18n();
+    Effect::new(move |_| post_visibility(frame_ref, on_screen.get(), i18n.get_locale()));
     let notice = frame_notice(frame, listed);
 
     view! {
@@ -654,7 +670,11 @@ pub(crate) fn AppFrame(
                                 referrerpolicy="no-referrer"
                                 title=move || app_name.get()
                                 on:load=move |_| {
-                                    post_visibility(frame_ref, on_screen.get_untracked());
+                                    post_visibility(
+                                        frame_ref,
+                                        on_screen.get_untracked(),
+                                        i18n.get_locale_untracked(),
+                                    );
                                 }
                             ></iframe>
                         }
@@ -883,14 +903,15 @@ mod tests {
     #[test]
     fn the_visibility_message_keeps_the_shape_apps_read() {
         assert_eq!(
-            visibility_message_fields(true),
+            visibility_message_fields(true, "Computadores"),
             [
                 ("mimux", AppFrameMessageValue::Text("visibility")),
                 ("visible", AppFrameMessageValue::Flag(true)),
+                ("computers", AppFrameMessageValue::Text("Computadores")),
             ]
         );
         assert_eq!(
-            visibility_message_fields(false)[1],
+            visibility_message_fields(false, "Computers")[1],
             ("visible", AppFrameMessageValue::Flag(false))
         );
     }

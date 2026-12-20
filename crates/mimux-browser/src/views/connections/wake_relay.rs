@@ -31,8 +31,8 @@ pub(crate) fn HomePhoneLink(#[prop(into)] shown: Signal<bool>) -> impl IntoView 
                             open();
                         }
                     >
-                        <LucideIcon icon=icondata::LuPower size=18 />
-                        <span>{t_string!(i18n, device_lock.wake_computer)}</span>
+                        <span>{t_string!(i18n, connections.computers)}</span>
+                        <LucideIcon icon=icondata::LuArrowRight size=18 />
                     </a>
                 </div>
             }

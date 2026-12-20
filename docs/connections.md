@@ -302,7 +302,7 @@ Paired devices make the same request using `WakeRemoteHost`. The server reports 
 
 #### Wake from the app or mimux-gui
 
-On the phone, choose **Wake** on an unresponsive host's tab or sheet, in Computers, or beside the host or computer in Connections. An awake host whose Mimux alone is unresponsive has no Wake button. Opening a host's tab, including when the app reopens on it, leaves the host asleep until you choose **Wake**.
+On the phone, choose **Wake** on an unresponsive host's terminal tab or sheet, or on its card in **Computers**. An awake host whose Mimux alone is unresponsive has no Wake button. Opening a host's tab, including when the app reopens on it, leaves the host asleep until you choose **Wake**.
 
 The app asks the computer it uses to send the packet. It shows an estimate such as "Waking tower… usually about 30 s", and asks that computer to check the hosts every few seconds. Once the host answers in the listing, its tabs reattach. After three minutes with no answer, the app says to check the host's network cable and Wake-on-LAN settings. The [wake progress rules](../crates/mimux-models/src/terminal/remote_host/wake_progress.rs) define when Wake appears, the timing, and what counts as a response. `mimux wake --wait` uses the same rules.
 
@@ -322,7 +322,7 @@ name = "laptop"
 wake_relay = "http://home-phone:7979/"
 ```
 
-Open Computers from the status mark or **Connections → Wake a computer**. The screen combines the home phone's computer list with the current workspace computer's list. Computers with the same name share a card. A computer appears awake if either source reaches it, including while the home phone is still checking it.
+Open Computers from the status mark, **Connections → Computers**, or the **Computers** shortcut in the embedded Boxes app. The screen combines the home phone's computer list with the current workspace computer's list. Computers with the same name share a card. A computer appears awake if either source reaches it, including while the home phone is still checking it.
 
 Choose **Wake** on a computer's card. The app uses the current workspace computer if it can send the packet, and falls back to the home phone if it cannot. The screen says when the home phone is off its home Wi-Fi and cannot reach the computers with a wake packet.
 

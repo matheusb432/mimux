@@ -17,7 +17,7 @@
 //! over loopback, so the away panel's Wake sends the packet there and says it is waking
 //! `notebook`. Once `notebook` answers again its tabs return to their places in the rail, the mark
 //! leaves, and the shown tab attaches in place. With the file naming another network, Wake in
-//! Connections says this box is not on `notebook`'s home network. A shown tab whose host goes to
+//! Computers says this box is not on `notebook`'s home network. A shown tab whose host goes to
 //! sleep while the user gives it no input gives way to the project's session on this box. A tab
 //! opened from the sheet that the server refused from a record of `notebook` asleep after
 //! `notebook` answered again attaches on its own, and so does a tab when one attempt failed while
@@ -280,7 +280,7 @@ const ENGLISH: Words = Words {
     wake: "Wake notebook",
     waking: "Waking notebook… usually about 30 s",
     wake_other_network: "benchmark-host isn't on notebook's home network, so it can't wake it.",
-    wake_relay: "Wake a computer",
+    wake_relay: "Computers",
     relay_page: "Open the home phone's page",
     connections: "Connections",
 };
@@ -308,7 +308,7 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     wake: "Acordar notebook",
     waking: "Acordando notebook… costuma levar uns 30 s",
     wake_other_network: "benchmark-host não está na rede de casa de notebook, então não consegue acordá-lo.",
-    wake_relay: "Acordar um computador",
+    wake_relay: "Computadores",
     relay_page: "Abrir a página do celular de casa",
     connections: "Conexões",
 };
@@ -778,14 +778,14 @@ impl Check<'_> {
             .context("the away panel offers to wake notebook")?;
         expect_touch_target(&wake, "the panel's Wake").await?;
         wake.click(None).await?;
-        let status = panel.locator(r#"[data-testid="host-wake-status"]"#);
+        let status = panel.locator(r#"[data-testid="home-phone-waking"]"#);
         expect(status.clone())
             .with_timeout(LISTING_WAIT_MAX)
-            .to_have_attribute("data-progress", "waiting")
+            .to_be_visible()
             .await
             .context("the server sent notebook's wake packet")?;
         expect(status)
-            .to_have_text(words.waking)
+            .to_contain_text(words.waking)
             .await
             .context("the away panel says it is waking notebook")?;
         self.screenshot(page, "waking-away-panel").await
@@ -1081,15 +1081,23 @@ impl Check<'_> {
         expect_home_phone_link(page, WORKSPACE_BOXES, words)
             .await
             .context("Connections offers the home phone while this box answers")?;
-        let wake = page.locator(r#".connection-remote-host [data-testid="host-wake"]"#);
+        expect(page.locator(r#"[data-testid="host-wake"]"#))
+            .to_have_count(0)
+            .await?;
+        self.screenshot(page, "asleep-connections").await?;
+        page.locator(format!("{WORKSPACE_BOXES} {HOME_PHONE_LINK}"))
+            .click(None)
+            .await?;
+        let notebook =
+            page.locator(r#"[data-testid="home-phone-computer"][data-computer="notebook"]"#);
+        let wake = notebook.locator(r#"[data-testid="host-wake"]"#);
         expect(wake.clone())
             .to_have_text(words.wake)
             .await
-            .context("Connections offers to wake notebook")?;
-        self.screenshot(page, "asleep-connections").await?;
+            .context("Computers offers to wake notebook")?;
         fs::write(self.executables.join(LOCAL_NETWORKS_FILE), OTHER_NETWORK)?;
         // The server reads its networks again on its own every few seconds, which can take the
-        // button away before the click; either way Connections says why it cannot wake notebook.
+        // button away before the click; either way Computers says why it cannot wake notebook.
         let _ = wake
             .click(Some(
                 playwright_rs::protocol::ClickOptions::builder()
@@ -1097,12 +1105,12 @@ impl Check<'_> {
                     .build(),
             ))
             .await;
-        expect(page.locator(r#".connection-remote-host [data-testid="host-wake-status"]"#))
+        expect(notebook.locator(r#"[data-testid="host-wake-status"]"#))
             .with_timeout(LISTING_WAIT_MAX)
             .to_have_text(words.wake_other_network)
             .await
-            .context("Connections says this box is not on notebook's home network")?;
-        self.screenshot(page, "wake-refused-connections").await?;
+            .context("Computers says this box is not on notebook's home network")?;
+        self.screenshot(page, "wake-refused-computers").await?;
 
         page.goto(&self.server.url(SETTINGS_PATH), None).await?;
         expect(mark.clone())
