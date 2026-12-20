@@ -296,7 +296,6 @@ fn the_printed_bindings_load_into_tmux() -> TestResult {
         bindings.to_str().ok_or("a temporary path is not UTF-8")?,
     ])?;
     assert_success(&loaded);
-    let keys = tmux.stdout(&["list-keys", "-T", "root"])?;
     let mimux = env!("CARGO_BIN_EXE_mimux-cli");
     for (key, command) in [
         ("C-MouseUp1Pane", format!("{mimux} tmux open-link")),
@@ -305,10 +304,11 @@ fn the_printed_bindings_load_into_tmux() -> TestResult {
         ("C-Q", "send-keys C-c C-d C-d".to_owned()),
         ("M-w", "display-popup".to_owned()),
     ] {
+        // Let tmux resolve the key because some versions list C-Q under C-q.
+        let binding = tmux.stdout(&["list-keys", "-T", "root", key])?;
         assert!(
-            keys.lines()
-                .any(|line| line.contains(&format!(" {key} ")) && line.contains(&command)),
-            "{key} runs no {command}: {keys}"
+            binding.contains(&command),
+            "{key} runs no {command}: {binding}"
         );
     }
     assert_eq!(
@@ -321,7 +321,7 @@ fn the_printed_bindings_load_into_tmux() -> TestResult {
         ])?,
         "\n"
     );
-    tmux.run(&["new-session", "-d", "-s", "scratch-work", "sleep 60"])?;
+    tmux.stdout(&["new-session", "-d", "-s", "scratch-work", "sleep 60"])?;
     assert!(
         tmux.stdout(&[
             "display-message",
