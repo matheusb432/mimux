@@ -249,7 +249,7 @@ Claude Code agents appear here when the host's Claude Code hooks report to its o
 
 ### Tabs and diagnostics during an outage
 
-In mimux-gui, open **Hosts** from the palette. On the phone, open **SSH hosts** in Connections. Both show host availability, the reason for an outage, Retry, and expandable diagnostics. They show when the server last reached a host that is down. The server updates that time for reachable hosts internally. In the GUI, searching for a host's full name also finds it while offline.
+In mimux-gui, open **Hosts** from the palette. On the phone, open **SSH hosts** in Connections. Both show host availability, the reason for an outage and expandable diagnostics. On the phone, **Check again** in an SSH host row or its terminal sheet asks the server to refresh its remote hosts and shows the selected host’s status. The button in **Computers** checks the workspace servers instead. In mimux-gui, choose **Retry**. They show when the server last reached a host that is down. The server updates that time for reachable hosts internally. In the GUI, searching for a host's full name also finds it while offline.
 
 A host outage removes that host from ordinary session creation options. Saved and open tabs are still available, and affected terminals show their reconnect status. When a host that previously reported successfully disconnects, it produces one brief reconnect notice. Repeated failures leave the notice on its original timer. See the [connection model](../crates/mimux-models/src/terminal/remote_host.rs).
 

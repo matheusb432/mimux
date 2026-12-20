@@ -8,7 +8,7 @@ use leptos::{
     task::spawn_local,
 };
 use leptos_fetch::QueryClient;
-use leptos_i18n::td_string;
+use leptos_i18n::{Locale as _, td_string};
 use leptos_use_event_listener::use_event_listener;
 use mimux_client::MimuxClient;
 use mimux_i18n::{Locale, use_i18n};
@@ -208,17 +208,21 @@ enum AppFrameMessageValue {
 }
 
 /// The fields of the message that tells the frame's page whether the user sees the frame.
-const fn visibility_message_fields(
+fn visibility_message_fields(
     visible: bool,
-    computers: &'static str,
-) -> [(&'static str, AppFrameMessageValue); 3] {
+    locale: Locale,
+) -> [(&'static str, AppFrameMessageValue); 4] {
     [
         (
             MESSAGE_KIND_FIELD,
             AppFrameMessageValue::Text(VISIBILITY_MESSAGE_KIND),
         ),
         (VISIBILITY_FIELD, AppFrameMessageValue::Flag(visible)),
-        ("computers", AppFrameMessageValue::Text(computers)),
+        (
+            "computers",
+            AppFrameMessageValue::Text(td_string!(locale, connections.computers)),
+        ),
+        ("locale", AppFrameMessageValue::Text(locale.as_str())),
     ]
 }
 
@@ -481,9 +485,7 @@ fn post_visibility(frame_ref: NodeRef<leptos::html::Iframe>, visible: bool, loca
         return;
     };
     let message = js_sys::Object::new();
-    for (field, value) in
-        visibility_message_fields(visible, td_string!(locale, connections.computers))
-    {
+    for (field, value) in visibility_message_fields(visible, locale) {
         let value = match value {
             AppFrameMessageValue::Text(text) => JsValue::from_str(text),
             AppFrameMessageValue::Flag(flag) => JsValue::from_bool(flag),
@@ -903,16 +905,22 @@ mod tests {
     #[test]
     fn the_visibility_message_keeps_the_shape_apps_read() {
         assert_eq!(
-            visibility_message_fields(true, "Computadores"),
+            visibility_message_fields(true, Locale::pt_BR),
             [
                 ("mimux", AppFrameMessageValue::Text("visibility")),
                 ("visible", AppFrameMessageValue::Flag(true)),
                 ("computers", AppFrameMessageValue::Text("Computadores")),
+                ("locale", AppFrameMessageValue::Text("pt-BR")),
             ]
         );
         assert_eq!(
-            visibility_message_fields(false, "Computers")[1],
-            ("visible", AppFrameMessageValue::Flag(false))
+            visibility_message_fields(false, Locale::en),
+            [
+                ("mimux", AppFrameMessageValue::Text("visibility")),
+                ("visible", AppFrameMessageValue::Flag(false)),
+                ("computers", AppFrameMessageValue::Text("Computers")),
+                ("locale", AppFrameMessageValue::Text("en")),
+            ]
         );
     }
 

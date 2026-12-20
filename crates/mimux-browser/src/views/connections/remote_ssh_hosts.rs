@@ -1,22 +1,16 @@
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 use leptos_i18n::t_string;
-use mimux_client::{MimuxClient, request};
 use mimux_i18n::{
     host_last_reached_message, host_unavailable_state, host_unavailable_state_dates_outage,
     host_woke_message, use_i18n,
 };
-use mimux_models::{RemoteHostListing, RemoteHostSessions};
-use mimux_wire::pb::RefreshRemoteHostsRequest;
+use mimux_models::{RemoteHost, RemoteHostListing, RemoteHostSessions};
 
+use super::host_check::RemoteHostCheck;
 use crate::{
     shared::{
         device_time::device_time,
-        grpc::RequestError,
-        ui::{
-            button::{Button, ButtonVariant},
-            card::Card,
-            eyebrow::Eyebrow,
-        },
+        ui::{card::Card, eyebrow::Eyebrow},
     },
     views::{
         agents::agents_feed::AgentsContext,
@@ -41,12 +35,7 @@ pub(super) fn RemoteSshHosts() -> impl IntoView {
                         key=|host| host.host.clone()
                         let:host
                     >
-                        <RemoteSshHost host=Signal::derive(move || {
-                            available
-                                .remote_hosts()
-                                .into_iter()
-                                .find(|current| current.host == host.host)
-                        }) />
+                        <RemoteSshHost name=host.host />
                     </For>
                 </section>
             </Card>
@@ -55,39 +44,20 @@ pub(super) fn RemoteSshHosts() -> impl IntoView {
 }
 
 #[component]
-fn RemoteSshHost(host: Signal<Option<RemoteHostSessions>>) -> impl IntoView {
+fn RemoteSshHost(name: RemoteHost) -> impl IntoView {
+    let available = expect_context::<AvailableTerminalSessionsContext>();
+    let lookup = name.clone();
+    let host = Signal::derive(move || {
+        available
+            .remote_hosts()
+            .into_iter()
+            .find(|listed| listed.host == lookup)
+    });
     let i18n = use_i18n();
-    let client = expect_context::<MimuxClient>();
     let agents = expect_context::<AgentsContext>();
     let agent_diagnostic = Memo::new(move |_| {
         let host = host.with(|host| host.as_ref().map(|host| host.host.clone()))?;
         agents.host_unreachable_reason(&host)
-    });
-    let pending = RwSignal::new(false);
-    let error = RwSignal::new(None::<String>);
-    let retry = Callback::new(move |()| {
-        if pending.get_untracked() {
-            return;
-        }
-        pending.set(true);
-        error.set(None);
-        let client = client.clone();
-        let locale = i18n.get_locale_untracked();
-        spawn_local(async move {
-            let result = client
-                .terminal_sessions()
-                .refresh_remote_hosts(request(RefreshRemoteHostsRequest {}))
-                .await;
-            pending.try_set(false);
-            if let Err(request_error) = result {
-                let message = super::report_connection_error(
-                    "retrying remote hosts failed",
-                    locale,
-                    &RequestError::from(request_error),
-                );
-                error.try_set(Some(message));
-            }
-        });
     });
     view! {
         <div class="connection-remote-host">
@@ -154,15 +124,7 @@ fn RemoteSshHost(host: Signal<Option<RemoteHostSessions>>) -> impl IntoView {
                         }
                     })
             }}
-            <div class="connection-actions">
-                <Button
-                    variant=ButtonVariant::Secondary
-                    disabled=Signal::derive(move || pending.get())
-                    on_click=retry
-                >
-                    {move || t_string!(i18n, connections.host_retry)}
-                </Button>
-            </div>
+            <RemoteHostCheck host=name test_id="check-remote-host" />
             <Show when=move || agent_diagnostic.with(Option::is_some)>
                 <p class="connection-description">
                     {t_string!(i18n, connections.host_agents_unavailable)}
@@ -192,17 +154,6 @@ fn RemoteSshHost(host: Signal<Option<RemoteHostSessions>>) -> impl IntoView {
                                         view! { <p class="connection-address">{reason}</p> }
                                     })}
                             </details>
-                        }
-                    })
-            }}
-            {move || {
-                error
-                    .get()
-                    .map(|message| {
-                        view! {
-                            <p class="connection-error" role="alert">
-                                {message}
-                            </p>
                         }
                     })
             }}

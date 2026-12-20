@@ -26,12 +26,11 @@ use crate::{
     },
     views::profiles::{
         api::{
-            query::{
-                ProfilesResource, invalidate_profile_queries, use_get_profile, use_list_profiles,
-            },
+            query::{ProfileQuery, ProfilesResource, use_get_profile, use_list_profiles},
             update_profile_appearance::{UpdateProfileAppearance, use_update_profile_appearance},
         },
         profile_appearance::{ProfileAppearanceMark, profile_icon_option},
+        profile_load_error::ProfileLoadError,
     },
 };
 
@@ -220,18 +219,10 @@ fn ProfileAppearanceFeedback(
         <Show when=move || profiles.with(Option::is_none)>
             <LoadingPing label=t_string!(i18n, profile_detail.loading) />
         </Show>
-        <Show when=move || profiles.with(|result| matches!(result, Some(Err(_))))>
-            <p role="alert" class="profile-appearance-error">
-                {move || t_string!(i18n, errors.api.list_profiles.unexpected)}
-            </p>
-            <Button
-                variant=ButtonVariant::Ghost
-                size=ButtonSize::Compact
-                on_click=Callback::new(move |()| invalidate_profile_queries())
-            >
-                {move || t_string!(i18n, common.retry)}
-            </Button>
-        </Show>
+        {move || {
+            let error = profiles.with(|result| result.as_ref()?.as_ref().err().cloned())?;
+            Some(view! { <ProfileLoadError query=ProfileQuery::List error /> })
+        }}
         <p
             role="status"
             class="profile-appearance-error"

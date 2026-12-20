@@ -139,7 +139,7 @@ fn ProjectHeading(
         <div node_ref=row class="details-project-swipe">
             <div node_ref=surface class="details-project-surface">
                 <div class="details-project-action" aria-hidden="true">
-                    <LucideIcon icon=icondata::LuTrash2 />
+                    <LucideIcon icon=icondata::LuMinus />
                     {move || t_string!(i18n, profile_projects.remove)}
                 </div>
                 {children()}
@@ -155,7 +155,7 @@ fn ProjectHeading(
                     disabled=pending
                     on_click=on_remove
                 >
-                    <LucideIcon icon=icondata::LuX size=16 />
+                    <LucideIcon icon=icondata::LuMinus size=18 />
                 </IconButton>
             </div>
         </div>

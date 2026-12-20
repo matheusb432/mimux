@@ -114,9 +114,8 @@ const TOUCH_TARGET_PX: f64 = 44.0;
 const REFUSAL_SHOWN_MAX: Duration = Duration::from_millis(1_500);
 /// Covers a requested listing of the host and the app hearing of it.
 const LISTING_WAIT_MAX: Duration = Duration::from_secs(20);
-/// Covers Check again in the shelf's sheet, which waits for the host for a while before it says the
-/// host still does not answer.
-const SHELF_CHECK_WAIT_MAX: Duration = Duration::from_secs(20);
+/// Covers the wait for a remote host to answer in the terminal sheet and Connections.
+const HOST_CHECK_WAIT_MAX: Duration = Duration::from_secs(20);
 /// Covers the app's checks of a box that stopped answering, until it holds every box as silent.
 const SILENCE_NOTICED_MAX: Duration = Duration::from_secs(90);
 const SETTLE: Duration = Duration::from_millis(600);
@@ -234,6 +233,7 @@ struct Words {
     shelf_mark: &'static str,
     /// The project chips' mark for a sleeping `notebook` running one of its sessions.
     chips_mark: &'static str,
+    check_again: &'static str,
     still_away: &'static str,
     mimux_stopped: &'static str,
     network_unreachable: &'static str,
@@ -266,6 +266,7 @@ const ENGLISH: Words = Words {
     away_title: "notebook is asleep or off",
     shelf_mark: "notebook, asleep or off, 2 tabs",
     chips_mark: "notebook asleep or off, 1 session",
+    check_again: "Check again",
     still_away: "notebook still isn't answering.",
     mimux_stopped: "notebook is on, but its Mimux isn't answering",
     network_unreachable: "notebook can't be reached over the network",
@@ -294,6 +295,7 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     away_title: "notebook está em suspensão ou desligado",
     shelf_mark: "notebook, em suspensão ou desligado, 2 abas",
     chips_mark: "notebook em suspensão ou desligado, 1 sessão",
+    check_again: "Verificar novamente",
     still_away: "notebook ainda não responde.",
     mimux_stopped: "notebook está ligado, mas o Mimux dele não responde",
     network_unreachable: "notebook não pode ser alcançado pela rede",
@@ -649,8 +651,8 @@ impl Check<'_> {
             .locator(r#"[data-testid="host-shelf-check-again"]"#)
             .click(None)
             .await?;
-        expect(sheet.locator(".host-shelf-check-status"))
-            .with_timeout(SHELF_CHECK_WAIT_MAX)
+        expect(sheet.locator(".remote-host-check-status"))
+            .with_timeout(HOST_CHECK_WAIT_MAX)
             .to_have_text(words.still_away)
             .await
             .context("the sheet's Check again says notebook still does not answer")?;
@@ -1084,6 +1086,21 @@ impl Check<'_> {
         expect(page.locator(r#"[data-testid="host-wake"]"#))
             .to_have_count(0)
             .await?;
+        let remote = page.locator(".connection-remote-host");
+        let check = remote.locator(r#"[data-testid="check-remote-host"]"#);
+        expect(check.clone())
+            .to_have_text(words.check_again)
+            .await?;
+        check.click(None).await?;
+        expect(check.clone())
+            .to_have_attribute("aria-busy", "true")
+            .await?;
+        expect(remote.locator(".remote-host-check-status"))
+            .with_timeout(HOST_CHECK_WAIT_MAX)
+            .to_have_text(words.still_away)
+            .await
+            .context("Connections reports that notebook still does not answer")?;
+        expect(check).to_be_enabled().await?;
         self.screenshot(page, "asleep-connections").await?;
         page.locator(format!("{WORKSPACE_BOXES} {HOME_PHONE_LINK}"))
             .click(None)

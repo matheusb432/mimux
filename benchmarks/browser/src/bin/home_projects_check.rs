@@ -17,8 +17,9 @@ use mimux_browser_benchmarks::{
     pointer::PointerPath,
     profile_projects,
 };
+use mimux_client::request;
 use mimux_models::PROFILE_PROJECTS_MAX;
-use mimux_wire::apps::items_feed::ITEMS_FEED_PATH;
+use mimux_wire::{apps::items_feed::ITEMS_FEED_PATH, pb::OpenProfileTerminalTabRequest};
 use playwright_rs::{
     expect,
     protocol::{AriaRole, FilterOptions, GetByRoleOptions, Locator, Page, Position, Viewport},
@@ -200,11 +201,26 @@ async fn busy_project(session: &Session, artifacts: &Path) -> Result<()> {
 }
 
 async fn desktop_journey(server: &ServerProcess, page: &Page, artifacts: &Path) -> Result<()> {
+    let client = server.client().await?;
+    let profile = client
+        .active_profile()
+        .await?
+        .context("missing seeded profile")?;
+    client
+        .profile_terminal_tabs()
+        .open_profile_terminal_tab(request(OpenProfileTerminalTabRequest {
+            profile_id: *profile.id().as_ref(),
+            session_name: BUSY.to_owned(),
+            host: None,
+            insert_after: None,
+        }))
+        .await?;
     server.authorize_anew(page).await?;
     page.goto(&server.origin(), None).await?;
     expect(card(page, BUSY).get_by_text(REVIEW, true))
         .to_be_visible()
         .await?;
+    close_saved_tabs(page, artifacts).await?;
     heading(page, BUSY).hover(None).await?;
     screenshot(page, &artifacts.join("desktop-hover.png")).await?;
     button(page, "Remove project-00 from profile")
@@ -216,6 +232,41 @@ async fn desktop_journey(server: &ServerProcess, page: &Page, artifacts: &Path) 
     undo(page, BUSY).click(None).await?;
     expect(heading(page, BUSY)).to_be_visible().await?;
     profile_projects::open_editor(page, CATALOG_SIZE).await
+}
+
+async fn close_saved_tabs(page: &Page, artifacts: &Path) -> Result<()> {
+    let trigger = page.get_by_test_id("close-all-terminal-tabs");
+    let dialog = page.get_by_role(AriaRole::Alertdialog, None);
+    trigger.click(None).await?;
+    dialog
+        .get_by_role(
+            AriaRole::Button,
+            Some(GetByRoleOptions::default().name("Close").exact(true)),
+        )
+        .click(None)
+        .await?;
+    expect(dialog.clone()).to_be_hidden().await?;
+    trigger.click(None).await?;
+    expect(dialog.clone()).to_be_visible().await?;
+    page.keyboard().press("Escape", None).await?;
+    expect(dialog.clone()).to_be_hidden().await?;
+    trigger.click(None).await?;
+    let confirm = dialog.get_by_role(
+        AriaRole::Button,
+        Some(
+            GetByRoleOptions::default()
+                .name("Close all tabs")
+                .exact(true),
+        ),
+    );
+    expect(confirm.clone())
+        .to_have_text("Close all tabs")
+        .await?;
+    screenshot(page, &artifacts.join("close-all-tabs.png")).await?;
+    confirm.click(None).await?;
+    expect(dialog).to_be_hidden().await?;
+    expect(trigger).to_have_count(0).await?;
+    Ok(())
 }
 
 async fn screenshot(page: &Page, path: &Path) -> Result<()> {

@@ -2,14 +2,11 @@
 
 use std::time::Duration;
 
-use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
-use mimux_client::{MimuxClient, request};
 use mimux_i18n::{host_away_since, host_away_title, use_i18n};
 use mimux_models::{GatewayMachine, HostSession, RemoteHost, RemoteHostTime};
 use mimux_ui_contracts::{TestId, test_ids};
-use mimux_wire::pb::RefreshRemoteHostsRequest;
 
 use super::super::{
     available_terminal_sessions::AvailableTerminalSessionsContext,
@@ -25,11 +22,8 @@ use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
         device_time::device_time,
-        error::log_error,
-        grpc::RequestError,
         text_presentation::request_text_presentation,
         ui::{
-            button::{Button, ButtonSize, ButtonVariant},
             dialog::{DialogRoot, DialogSheet, DialogSheetPresentation},
             icon_button::IconButton,
             lucide_icon::LucideIcon,
@@ -37,13 +31,11 @@ use crate::{
         wall_clock,
     },
     views::{
-        connections::host_wake_action::HostWakeAction, projects::api::query::use_list_projects,
+        connections::{host_check::RemoteHostCheck, host_wake_action::HostWakeAction},
+        projects::api::query::use_list_projects,
     },
 };
 
-/// How long Check again waits for the host to answer before saying it still does not, about as
-/// long as the server's listing of a host takes to give up.
-const HOST_SHELF_CHECK_DURATION_MAX: Duration = Duration::from_secs(10);
 /// How often the open sheet updates how long ago the host went away, which it counts in minutes.
 const HOST_SHELF_CLOCK_INTERVAL: Duration = Duration::from_secs(20);
 
@@ -147,24 +139,11 @@ pub(in crate::views::terminal) fn SessionHostMark(session: HostSession) -> impl 
     }
 }
 
-/// What Check again has found since the sheet opened.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum HostShelfCheck {
-    #[default]
-    Idle,
-    Checking,
-    StillAway,
-    Failed,
-}
-
 /// Opens the sheet of an away host's tucked tabs, which [`HostShelfSheetView`] shows.
 #[derive(Clone, Copy)]
 pub(in crate::views::terminal) struct HostShelfSheet {
     host: RwSignal<Option<RemoteHost>>,
     open: RwSignal<bool>,
-    check: RwSignal<HostShelfCheck>,
-    /// Counts checks, so a check that outlives its sheet leaves the next one's outcome alone.
-    check_generation: StoredValue<u64>,
 }
 
 impl HostShelfSheet {
@@ -172,38 +151,18 @@ impl HostShelfSheet {
         let sheet = Self {
             host: RwSignal::new(None),
             open: RwSignal::new(false),
-            check: RwSignal::new(HostShelfCheck::Idle),
-            check_generation: StoredValue::new(0),
         };
         provide_context(sheet);
         sheet
     }
 
     pub(in crate::views::terminal) fn open(self, host: RemoteHost) {
-        self.check_generation
-            .update_value(|generation| *generation += 1);
-        self.check.set(HostShelfCheck::Idle);
         self.host.set(Some(host));
         self.open.set(true);
     }
 
     fn close(self) {
         self.open.set(false);
-    }
-
-    fn begin_check(self) -> u64 {
-        self.check_generation
-            .update_value(|generation| *generation += 1);
-        self.check.set(HostShelfCheck::Checking);
-        self.check_generation.get_value()
-    }
-
-    fn finish_check(self, generation: u64, outcome: HostShelfCheck) {
-        if self.check_generation.try_get_value() == Some(generation)
-            && self.check.try_get_untracked() == Some(HostShelfCheck::Checking)
-        {
-            self.check.try_set(outcome);
-        }
     }
 }
 
@@ -340,7 +299,13 @@ pub(in crate::views::terminal) fn HostShelfSheetView(rail: Memo<TerminalRail>) -
                     <HostWakeAction host=Signal::derive(move || {
                         shelf.with(|shelf| shelf.as_ref().map(|shelf| shelf.host.host().clone()))
                     }) />
-                    <HostShelfCheckAgain sheet host_name />
+                    <For
+                        each=move || sheet.host.get().filter(|_| sheet.open.get())
+                        key=RemoteHost::clone
+                        let:host
+                    >
+                        <RemoteHostCheck host test_id=test_ids::HOST_SHELF_CHECK_AGAIN.value() />
+                    </For>
                 </div>
             </DialogSheet>
         </DialogRoot>
@@ -449,68 +414,6 @@ fn HostShelfSession(name: HostSession, sheet: HostShelfSheet) -> impl IntoView {
                 <LucideIcon icon=icondata::LuX size=18 />
             </IconButton>
         </li>
-    }
-}
-
-/// Asks the server to try the host now, then says what it found: the sheet closes on its own
-/// when the host answers.
-#[component]
-fn HostShelfCheckAgain(sheet: HostShelfSheet, host_name: Signal<String>) -> impl IntoView {
-    let i18n = use_i18n();
-    let client = expect_context::<MimuxClient>();
-    let checking = Signal::derive(move || sheet.check.get() == HostShelfCheck::Checking);
-    let status = move || {
-        let locale = i18n.get_locale();
-        let host = host_name.get();
-        match sheet.check.get() {
-            HostShelfCheck::Idle => None,
-            HostShelfCheck::Checking => Some(td_string!(locale, host_away.checking).to_owned()),
-            HostShelfCheck::StillAway => {
-                Some(td_string!(locale, host_away.check_still_away, host = host).to_owned())
-            }
-            HostShelfCheck::Failed => {
-                Some(td_string!(locale, host_away.check_failed, host = host).to_owned())
-            }
-        }
-    };
-    let check = Callback::new(move |()| {
-        if sheet.check.get_untracked() == HostShelfCheck::Checking {
-            return;
-        }
-        let generation = sheet.begin_check();
-        let client = client.clone();
-        spawn_local(async move {
-            let result = client
-                .terminal_sessions()
-                .refresh_remote_hosts(request(RefreshRemoteHostsRequest {}))
-                .await;
-            if let Err(error) = result {
-                log_error("checking an away host failed", RequestError::from(error));
-                sheet.finish_check(generation, HostShelfCheck::Failed);
-                return;
-            }
-            TimeoutFuture::new(
-                u32::try_from(HOST_SHELF_CHECK_DURATION_MAX.as_millis()).unwrap_or(u32::MAX),
-            )
-            .await;
-            sheet.finish_check(generation, HostShelfCheck::StillAway);
-        });
-    });
-    view! {
-        <div class="host-shelf-check">
-            <p class="host-shelf-check-status" role="status">
-                {status}
-            </p>
-            <Button
-                variant=ButtonVariant::Secondary
-                size=ButtonSize::Compact
-                test_id=test_ids::HOST_SHELF_CHECK_AGAIN.value()
-                disabled=checking
-                on_click=check
-            >
-                {move || t_string!(i18n, host_away.check_again)}
-            </Button>
-        </div>
     }
 }
 

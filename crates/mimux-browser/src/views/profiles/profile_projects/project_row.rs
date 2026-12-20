@@ -151,7 +151,7 @@ pub(super) fn ProfileProjectRow(
                     >
                         <span class="profile-project-action-icon">
                             <LucideIcon
-                                icon=if selected { icondata::LuTrash2 } else { icondata::LuPlus }
+                                icon=if selected { icondata::LuMinus } else { icondata::LuPlus }
                                 size=22
                             />
                         </span>

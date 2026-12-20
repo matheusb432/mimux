@@ -4,6 +4,7 @@
 @use "../../views/connections/pairing_code" as pairing-code;
 @use "../../views/connections/workspace_boxes_card" as workspace-boxes-card;
 @use "../../views/connections/connection_status_mark" as connection-status-mark;
+@use "../../views/connections/host_check" as host-check;
 @use "../../views/connections/host_wake_action" as host-wake-action;
 @use "../../views/connections/wake_relay" as wake-relay;
 @use "../../views/connections/device_lock/lock_screen" as lock-screen;
@@ -11,6 +12,7 @@
 
 @layer components {
   @include connection-status-mark.styles;
+  @include host-check.styles;
   @include host-wake-action.styles;
   @include wake-relay.styles;
   @include lock-screen.styles;

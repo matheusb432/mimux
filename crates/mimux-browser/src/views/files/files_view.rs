@@ -1,19 +1,9 @@
 //! Files route composition.
 
 use leptos::prelude::*;
-use leptos_i18n::t_string;
-use mimux_i18n::{list_profiles_error_message, use_i18n};
 
 use crate::{
-    shared::{
-        grpc::report_request_error,
-        ui::{
-            button::{Button, ButtonSize, ButtonVariant},
-            screen::Screen,
-            screen_body::ScreenBody,
-            status_state::{StatusState, StatusStateVariant},
-        },
-    },
+    shared::ui::{screen::Screen, screen_body::ScreenBody},
     views::{
         files::{
             audio_playback::AudioPlaybackProvider,
@@ -26,7 +16,10 @@ use crate::{
                 files_app_bar::{FilesAppBar, ProfileFetchState},
             },
         },
-        profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
+        profiles::{
+            api::query::{ProfileQuery, use_get_active_profile},
+            profile_load_error::ProfileLoadError,
+        },
     },
 };
 
@@ -36,7 +29,6 @@ pub(crate) fn FilesView(
     #[prop(optional)] on_back: Option<Callback<()>>,
 ) -> impl IntoView {
     provide_context(navigation);
-    let i18n = use_i18n();
     let files_state = expect_context::<FilesViewState>();
     let viewing = files_state.viewing();
     Effect::new(move |_| {
@@ -79,30 +71,9 @@ pub(crate) fn FilesView(
             {move || match profile_fetch_outcome.get() {
                 None => ().into_any(),
                 Some(Err(error)) => {
-                    let action = Box::new(move || {
-                        view! {
-                            <Button
-                                variant=ButtonVariant::AccentSubtle
-                                size=ButtonSize::Compact
-                                on_click=Callback::new(move |()| invalidate_profile_queries())
-                            >
-                                {move || t_string!(i18n, common.retry)}
-                            </Button>
-                        }
-                            .into_any()
-                    }) as Children;
                     view! {
                         <ScreenBody>
-                            <StatusState
-                                message=report_request_error(
-                                    "loading profiles for Files failed",
-                                    i18n.get_locale(),
-                                    &error,
-                                    list_profiles_error_message,
-                                )
-                                variant=StatusStateVariant::Error
-                                action=Some(action)
-                            />
+                            <ProfileLoadError query=ProfileQuery::Active error />
                         </ScreenBody>
                     }
                         .into_any()

@@ -32,7 +32,7 @@ use crate::{
         wall_clock,
     },
     views::{
-        connections::host_wake_action::HostWakeAction,
+        connections::{host_check::CheckAgain, host_wake_action::HostWakeAction},
         projects::{active_projects, api::query::use_list_projects},
     },
 };
@@ -392,21 +392,7 @@ fn HostAwayQuietActions(
     };
     view! {
         <div class="terminal-host-away-quiet-actions">
-            <Button
-                variant=ButtonVariant::Ghost
-                size=ButtonSize::Compact
-                test_id=test_ids::TERMINAL_HOST_AWAY_CHECK.value()
-                disabled=checking
-                on_click=ask
-            >
-                {move || {
-                    if checking.get() {
-                        t_string!(i18n, host_away.checking)
-                    } else {
-                        t_string!(i18n, host_away.check_again)
-                    }
-                }}
-            </Button>
+            <CheckAgain checking test_id=test_ids::TERMINAL_HOST_AWAY_CHECK.value() on_click=ask />
             <Button
                 variant=ButtonVariant::Ghost
                 size=ButtonSize::Compact

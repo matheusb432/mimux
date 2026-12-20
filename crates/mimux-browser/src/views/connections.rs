@@ -20,6 +20,7 @@ pub(crate) mod gateway;
 mod gateway_checks;
 mod gateway_choice;
 pub(crate) mod gateway_monitor;
+pub(crate) mod host_check;
 pub(crate) mod host_wake;
 pub(crate) mod host_wake_action;
 pub(crate) mod page_start;

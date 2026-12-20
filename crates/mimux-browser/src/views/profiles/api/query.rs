@@ -111,6 +111,31 @@ fn profile_query() -> QueryScopeLocal<ProfileId, Result<Profile, RequestError>> 
     QueryScopeLocal::new(get_profile).with_options(catalog_query_options())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ProfileQuery {
+    Active,
+    List,
+    Detail(ProfileId),
+}
+
+impl ProfileQuery {
+    pub(crate) fn fetching(self, client: QueryClient) -> Signal<bool> {
+        match self {
+            Self::Active => client.subscribe_is_fetching_local(active_profile_query(), || ()),
+            Self::List => client.subscribe_is_fetching_local(profiles_query(), || ()),
+            Self::Detail(id) => client.subscribe_is_fetching_local(profile_query(), move || id),
+        }
+    }
+
+    pub(crate) fn retry(self, client: QueryClient) {
+        match self {
+            Self::Active => client.invalidate_query(active_profile_query(), ()),
+            Self::List => client.invalidate_query(profiles_query(), ()),
+            Self::Detail(id) => client.invalidate_query(profile_query(), id),
+        };
+    }
+}
+
 pub(crate) fn use_list_profiles() -> ProfilesResource {
     expect_context::<ProfilesContext>().0
 }

@@ -119,11 +119,11 @@ A held feed's fingerprint covers the update as encoded before compression, so it
 Projects and Other with activity come first, ordered by their first row as mimux-gui's Agents sidebar would list it, and idle projects follow in profile order; the tab rail keeps profile order.
 Project headings open their selected workspace context; agent and app rows stay expanded beneath them, including review actions.
 A project without activity keeps a plain list row's height, and one with activity becomes a card around its heading and rows.
-[Home membership changes](../../crates/mimux-browser/src/views/terminal/home_membership.rs) save immediately. Swipe a heading left to the halfway mark or use its × on hover or keyboard focus. The project leaves Home while removal is pending, and its activity moves to Other. A failed removal restores the row and reports the error.
+[Home membership changes](../../crates/mimux-browser/src/views/terminal/home_membership.rs) save immediately. Swipe a heading left to the halfway mark or use its minus button on hover or keyboard focus. The project leaves Home while removal is pending, and its activity moves to Other. A failed removal restores the row and reports the error.
 The [heading](../../crates/mimux-browser/src/views/details/details_project.rs) and its removal label move together. The pointer handler writes the transform directly during a swipe and clears it on release or cancellation. CSS handles the return transition. Keep the row's size stable so the browser can reuse what it drew.
 Each successful removal offers Undo. The server checks the remaining project order before restoring the old position. On an order conflict, Undo appends the project to the original profile.
 [Add project](../../crates/mimux-browser/src/views/terminal/home_add_project.rs) opens a searchable sheet below the list. Search covers the catalog while the list renders rows in batches ahead of scrolling. The sheet stays open across additions, offers the catalog’s creation form, and disables additions at the [profile limit](../../crates/mimux-models/src/profiles/projects_draft.rs). Projects hidden from the active list, including paused members, count toward capacity.
-`just e2e-home-projects` checks swipes, Undo and the add sheet in headless Chromium and WebKit. Chromium also covers live activity moving to Other and desktop controls. The Linux WebKit fixture lacks the WebTransport connection for live activity.
+`just e2e-home-projects` checks swipes, Undo and the add sheet in headless Chromium and WebKit. Chromium also covers live activity moving to Other, desktop controls and dismissing or confirming Close all tabs. The Linux WebKit fixture lacks the WebTransport connection for live activity.
 The retired `/details` and `/agents` routes redirect to Home.
 [Apps](apps.md#home-activity) owns the feed sources and matching.
 [The agents feed](../../crates/mimux-browser/src/views/agents/agents_feed.rs) follows the agents' summary, which holds their counts and session marks, and [the app items feed](../../crates/mimux-browser/src/views/details/app_items_feed.rs) each app's counts; each follows its details while Home calls `show_details`, on the shared streaming session.
@@ -195,9 +195,9 @@ Supply the header X's localized `close_label`; `on_close` performs cleanup after
 `close_disabled` blocks X, Escape, and backdrop dismissal while work is pending.
 The app-level `DialogNotificationProvider` keeps toasts inside the active modal.
 
-Place actions in a direct `<DialogActions slot:actions>` child as [IconButton](../../crates/mimux-browser/src/shared/ui/icon_button.rs) controls.
-Confirmation and save actions are icon-only, with localized accessible labels and fixed geometry across idle, pending, and saved states.
-Use `LuSave` for saving, `aria_busy` during submission, and `IconButtonTone::Danger` for destructive actions.
+Place actions in a direct `<DialogActions slot:actions>` child. Prefer [IconButton](../../crates/mimux-browser/src/shared/ui/icon_button.rs) controls.
+Give icon buttons localized accessible labels and fixed geometry across idle, pending, and saved states. When an icon could also mean dismissal, use a [Button](../../crates/mimux-browser/src/shared/ui/button.rs) with visible confirmation text, as in Close all tabs.
+Use `LuSave` for saving, `aria_busy` during icon button submission, and the control’s danger tone or variant for destructive actions.
 Dismiss through X, Escape, or the backdrop; do not add a second Cancel footer action.
 Use `form_id` to associate a fixed submit action with a body form.
 

@@ -3,7 +3,7 @@ mod terminal_layout;
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use leptos_router::hooks::use_params_map;
-use mimux_i18n::{list_profiles_error_message, update_profile_error_message, use_i18n};
+use mimux_i18n::{update_profile_error_message, use_i18n};
 use mimux_models::{Profile, ProfileId};
 use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::ErrorReason;
@@ -30,7 +30,11 @@ use crate::{
         unsaved_changes::use_unsaved_changes,
     },
     views::profiles::{
-        api::{query::use_get_profile, update_profile::use_update_profile},
+        api::{
+            query::{ProfileQuery, use_get_profile},
+            update_profile::use_update_profile,
+        },
+        profile_load_error::ProfileLoadError,
         profile_projects::{ProfileProjectsEditor, ProfileProjectsEditorState},
     },
 };
@@ -105,17 +109,7 @@ fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
                         .into_any()
                 }
                 Some(Err(error)) => {
-                    view! {
-                        <StatusState
-                            message=report_request_error(
-                                "loading profile detail failed",
-                                i18n.get_locale(),
-                                &error,
-                                list_profiles_error_message,
-                            )
-                            variant=StatusStateVariant::Error
-                        />
-                    }
+                    view! { <ProfileLoadError query=ProfileQuery::Detail(profile_id) error /> }
                         .into_any()
                 }
                 Some(Ok(profile)) => {

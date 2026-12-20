@@ -24,12 +24,11 @@ use crate::{
         toast::toast_context::ToastContext,
         ui::{
             app_bar::AppBar,
-            button::{Button, ButtonSize},
+            button::{Button, ButtonSize, ButtonVariant},
             chevron::Chevron,
             dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
             guided_tour::GuidedTourButton,
             header_icon_button::HeaderIconButton,
-            icon_button::{IconButton, IconButtonTone, IconButtonVariant},
             list_row::ListRow,
             lucide_icon::LucideIcon,
             screen::Screen,
@@ -260,7 +259,7 @@ fn CloseAllTerminalTabs() -> impl IntoView {
                     disabled=Signal::derive(move || pending.get())
                     on_click=Callback::new(move |()| open.set(true))
                 >
-                    <LucideIcon icon=icondata::LuX size=18 />
+                    <LucideIcon icon=icondata::LuCopyX size=18 />
                     <span class="terminal-picker-description">
                         {t_string!(i18n, terminal.close_all_tabs)}
                     </span>
@@ -275,18 +274,13 @@ fn CloseAllTerminalTabs() -> impl IntoView {
                 close_disabled=Signal::derive(move || pending.get())
             >
                 <DialogActions slot:actions>
-                    <IconButton
-                        variant=IconButtonVariant::Primary
-                        tone=IconButtonTone::Danger
-                        aria_label_signal=Signal::derive(move || {
-                            t_string!(i18n, terminal.close_all_tabs)
-                        })
-                        aria_busy=Signal::derive(move || pending.get())
-                        disabled=Signal::derive(move || pending.get())
+                    <Button
+                        variant=ButtonVariant::Danger
+                        loading=Signal::derive(move || pending.get())
                         on_click=close
                     >
-                        <LucideIcon icon=icondata::LuX size=24 />
-                    </IconButton>
+                        {t_string!(i18n, terminal.close_all_tabs_confirm)}
+                    </Button>
                 </DialogActions>
             </ConfirmationDialogContent>
         </ConfirmationDialog>

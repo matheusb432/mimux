@@ -1,0 +1,21 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .remote-host-check {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+
+    > .ui-button {
+      flex-shrink: 0;
+    }
+  }
+
+  .remote-host-check-status {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    @include ui.type(sm);
+    color: var(--dim);
+  }
+}

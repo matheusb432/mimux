@@ -194,18 +194,8 @@
     color: var(--faint);
   }
 
-  .host-shelf-check {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: ui.space(3);
+  .host-shelf > .remote-host-check {
     padding-top: ui.space(3);
     border-top: 1px solid var(--line);
-  }
-
-  .host-shelf-check-status {
-    min-width: 0;
-    @include ui.type(sm);
-    color: var(--dim);
   }
 }

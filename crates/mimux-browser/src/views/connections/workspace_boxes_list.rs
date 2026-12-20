@@ -6,6 +6,7 @@ use mimux_i18n::use_i18n;
 use mimux_models::connections::ConnectionOrigin;
 
 use super::{
+    host_check::CheckAgain,
     version_notice::{VersionMismatch, VersionRemedy},
     workspace_boxes::{BoxReachability, WorkspaceBox},
 };
@@ -74,14 +75,7 @@ pub(crate) fn WorkspaceBoxList(
                     }
                 />
                 <div class="connection-actions">
-                    <Button
-                        variant=ButtonVariant::Secondary
-                        loading=checking
-                        test_id="check-workspace-boxes"
-                        on_click=on_check
-                    >
-                        {t_string!(i18n, connections.check_computers)}
-                    </Button>
+                    <CheckAgain checking test_id="check-workspace-boxes" on_click=on_check />
                 </div>
                 {children.map(|children| children())}
             </div>
@@ -131,6 +125,7 @@ fn WorkspaceBoxEntry(
                 <p class="connection-heading">{known.name()}</p>
                 <p
                     class="connection-box-state"
+                    role="status"
                     data-in-use=move || in_use.get().to_string()
                     data-reachability=move || reachability.get().as_str()
                 >
