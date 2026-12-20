@@ -420,12 +420,14 @@ pub(super) fn wait_for_status(
             Path::new(env!("CARGO_BIN_EXE_mimux")),
             &["status", "--json"],
         )?;
-        if status.status.code() == Some(exit_code) {
+        // TCP ownership can make status healthy before the server binds WebTransport UDP.
+        if status.status.code() == Some(exit_code) && (exit_code != 0 || service.announced_ready())
+        {
             return Ok(serde_json::from_slice(&status.stdout)?);
         }
         if std::time::Instant::now() >= deadline {
             return Err(format!(
-                "status did not exit {exit_code} within a minute: {}\nserver log:\n{}",
+                "service did not reach status {exit_code} within a minute: {}\nserver log:\n{}",
                 String::from_utf8_lossy(&status.stdout),
                 service.log()
             )

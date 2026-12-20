@@ -399,12 +399,20 @@ case "$*" in
 esac
 "#;
 
+const SERVER_READY_PREFIX: &str = "mimux-server up: http://";
+
 /// The server the stand-in service started, which dropping kills.
 struct ServiceProcess {
     directory: PathBuf,
 }
 
 impl ServiceProcess {
+    fn announced_ready(&self) -> bool {
+        self.log()
+            .lines()
+            .any(|line| line.starts_with(SERVER_READY_PREFIX))
+    }
+
     fn log(&self) -> String {
         fs::read_to_string(self.directory.join("server.log")).unwrap_or_default()
     }
@@ -485,7 +493,7 @@ impl Fixture {
         });
         let line = receiver.recv_timeout(std::time::Duration::from_secs(8))??;
         let address: std::net::SocketAddr = line
-            .strip_prefix("mimux-server up: http://")
+            .strip_prefix(SERVER_READY_PREFIX)
             .and_then(|line| line.split_whitespace().next())
             .ok_or("server startup address is absent")?
             .parse()?;
