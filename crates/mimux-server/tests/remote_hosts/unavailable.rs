@@ -142,7 +142,7 @@ async fn a_machine_tailscale_holds_as_gone_is_asleep_since_then_and_tried_only_w
     let answered = loop {
         let host = tokio::time::timeout_at(deadline, fixture.catalog_host())
             .await
-            .expect("remote host did not answer");
+            .unwrap();
         if let Some(pb::remote_host_sessions::Listing::Running(running)) = host.listing {
             assert_eq!(running.session_names, ["alpha"]);
             break host.connection.unwrap().last_seen_unix_millis.unwrap();
