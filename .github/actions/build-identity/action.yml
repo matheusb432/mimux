@@ -7,7 +7,14 @@ runs:
     - name: Check the release tag
       if: github.ref_type == 'tag'
       shell: bash
-      run: just check-release-tag "$GITHUB_REF_NAME"
+      env:
+        PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+      run: |
+        tag=$GITHUB_REF_NAME
+        if [[ $PRIVATE_REPOSITORY == true && $tag =~ ^(v[0-9]+[.][0-9]+[.][0-9]+)-rehearsal[.][1-9][0-9]*$ ]]; then
+          tag=${BASH_REMATCH[1]}
+        fi
+        just check-release-tag "$tag"
     - name: Record the build commit and time
       shell: bash
       run: git log -1 --abbrev=8 --format='MIMUX_BUILD_COMMIT=%h%nMIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=%ct' HEAD >> "$GITHUB_ENV"

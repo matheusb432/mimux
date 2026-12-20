@@ -9,7 +9,9 @@ one sync per release and describe them in the changelog.
    is an ancestor. Confirm the configured target matches the mirror origin.
 2. For a release or rehearsal, check the workspace version and commit any
    version change. Create the annotated, unsigned release tag at source HEAD.
-   OSS Prep maps the tag onto the filtered commit.
+   OSS Prep maps the tag onto the filtered commit. In a private repository,
+   use `vX.Y.Z-rehearsal.N` with a positive sequence number for another
+   run of the same version. Archive names retain the workspace version.
 3. Record the last audited mirror commit. Review the ranges and the proposed
    commit message, then run the sync from the source checkout.
 

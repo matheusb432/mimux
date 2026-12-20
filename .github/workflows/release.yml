@@ -127,11 +127,13 @@ jobs:
         run: |
           cp install.sh install.ps1 packages/
           cd packages
+          version=${GITHUB_REF_NAME#v}
+          version=${version%-rehearsal.*}
           files=(install.sh install.ps1)
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-            files+=("mimux-${GITHUB_REF_NAME#v}-$target.tar.gz" "mimux-desktop-${GITHUB_REF_NAME#v}-$target.tar.gz")
+            files+=("mimux-$version-$target.tar.gz" "mimux-desktop-$version-$target.tar.gz")
           done
-          files+=("mimux-${GITHUB_REF_NAME#v}-x86_64-pc-windows-msvc.zip")
+          files+=("mimux-$version-x86_64-pc-windows-msvc.zip")
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --draft --title "$GITHUB_REF_NAME" --generate-notes SHA256SUMS "${files[@]}"
