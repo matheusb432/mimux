@@ -18,7 +18,7 @@ use mimux_infra::{
     tmux::Tmux,
 };
 use mimux_models::{ProfileId, TerminalShellLifecycle, apps::AppId};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::{
     agents::AgentMonitor,
@@ -73,6 +73,7 @@ impl CommittedChange {
 #[derive(Clone)]
 pub(crate) struct CommittedChanges {
     sender: broadcast::Sender<CommittedChange>,
+    project_catalogue: watch::Sender<u64>,
     catalogs: Arc<Mutex<CatalogLedger>>,
 }
 
@@ -81,6 +82,7 @@ impl Default for CommittedChanges {
         let (sender, _) = broadcast::channel(COMMITTED_CHANGES_CAPACITY);
         Self {
             sender,
+            project_catalogue: watch::Sender::new(0),
             catalogs: Arc::new(Mutex::new(CatalogLedger::start())),
         }
     }
@@ -92,12 +94,21 @@ impl CommittedChanges {
     pub(crate) fn publish(&self, change: CommittedChange) {
         if let Some(catalog) = change.catalog() {
             self.catalogs().record(catalog, Instant::now());
+            // A module can serve a cached read as soon as the write returns.
+            if matches!(catalog, Catalog::Projects | Catalog::Profiles) {
+                self.project_catalogue
+                    .send_modify(|generation| *generation = generation.wrapping_add(1));
+            }
         }
         let _ = self.sender.send(change);
     }
 
     pub(crate) fn catalogs(&self) -> MutexGuard<'_, CatalogLedger> {
         self.catalogs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn subscribe_catalogue_changes(&self) -> watch::Receiver<u64> {
+        self.project_catalogue.subscribe()
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<CommittedChange> {
@@ -445,5 +456,28 @@ impl AppState {
 impl FromRef<AppState> for StreamState {
     fn from_ref(state: &AppState) -> Self {
         state.stream.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CommittedChange, CommittedChanges};
+
+    #[test]
+    fn module_catalogues_are_invalidated_before_publish_returns() {
+        let commits = CommittedChanges::default();
+        let mut changes = commits.subscribe_catalogue_changes();
+        let writer = commits.clone();
+
+        commits.publish(CommittedChange::TerminalConfiguration);
+        assert!(matches!(changes.has_changed(), Ok(false)));
+        for change in [
+            CommittedChange::ProjectCatalog,
+            CommittedChange::ProfileSettings,
+        ] {
+            writer.publish(change);
+            assert!(matches!(changes.has_changed(), Ok(true)));
+            changes.mark_unchanged();
+        }
     }
 }

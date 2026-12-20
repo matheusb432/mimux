@@ -2,7 +2,7 @@
 //! pauses, resumes, renames, moves, and removes core's projects, so mimux's own views and every
 //! other module follow, and reads its default scope from the box's active profile.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::Context as _;
 use mimux_application::{
@@ -27,8 +27,7 @@ use pwf_application::ports::project_catalogue::{
 };
 use pwf_models::project::{ProjectCreatedAt, ProjectId, ProjectName};
 use pwf_wire::project::ProjectScopeDefault;
-use tokio::sync::{broadcast, watch};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::watch;
 
 use crate::{
     project_module_rows::HostedModuleProjectRows,
@@ -38,31 +37,13 @@ use crate::{
 /// How many `<id>-<n>` session names registration tries after the lowercased ID.
 const SESSION_NAME_SUFFIX_MAX: u32 = 99;
 
-#[derive(Clone)]
 pub(crate) struct CoreProjectCatalogue {
     state: AppState,
-    changes: Arc<watch::Sender<u64>>,
 }
 
 impl CoreProjectCatalogue {
     pub(crate) fn new(state: AppState) -> Self {
-        Self {
-            state,
-            changes: Arc::new(watch::channel(0).0),
-        }
-    }
-
-    /// Advances the catalogue's change counter after each committed change to core's projects
-    /// or profiles, until `shutdown`.
-    pub(crate) fn follow_changes(
-        &self,
-        shutdown: CancellationToken,
-    ) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(follow_committed_changes(
-            self.state.committed_changes.subscribe(),
-            Arc::clone(&self.changes),
-            shutdown,
-        ))
+        Self { state }
     }
 
     fn publish(&self) {
@@ -383,36 +364,6 @@ impl CoreProjectCatalogue {
     }
 }
 
-async fn follow_committed_changes(
-    mut committed: broadcast::Receiver<CommittedChange>,
-    changes: Arc<watch::Sender<u64>>,
-    shutdown: CancellationToken,
-) {
-    loop {
-        let received = tokio::select! {
-            () = shutdown.cancelled() => return,
-            received = committed.recv() => received,
-        };
-        if matches!(received, Err(broadcast::error::RecvError::Closed)) {
-            return;
-        }
-        if moves_catalogue(&received) {
-            changes.send_modify(|generation| *generation = generation.wrapping_add(1));
-        }
-    }
-}
-
-/// A missed change may have been one, so a lagging receiver counts as a change.
-const fn moves_catalogue(received: &Result<CommittedChange, broadcast::error::RecvError>) -> bool {
-    matches!(
-        received,
-        Ok(CommittedChange::ProjectCatalog
-            | CommittedChange::ProfileMembership(_)
-            | CommittedChange::ProfileSettings)
-            | Err(broadcast::error::RecvError::Lagged(_))
-    )
-}
-
 fn unexpected(error: anyhow::Error) -> ProjectCatalogueError {
     ProjectCatalogueError::Unexpected(error)
 }
@@ -578,7 +529,7 @@ impl ProjectCatalogue for CoreProjectCatalogue {
     }
 
     fn changes_subscribe(&self) -> watch::Receiver<u64> {
-        self.changes.subscribe()
+        self.state.committed_changes.subscribe_catalogue_changes()
     }
 }
 

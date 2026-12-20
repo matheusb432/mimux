@@ -82,28 +82,24 @@ impl TasksModuleHost {
         shutdown: &CancellationToken,
     ) -> anyhow::Result<Self> {
         let (fleet_sender, fleet) = watch::channel(self::fleet(&state.local_machine, [])?);
-        let catalogue = CoreProjectCatalogue::new(state.clone());
+        let catalogue = Arc::new(CoreProjectCatalogue::new(state.clone()));
         let started_followers = DropGuard::new(
-            vec![
-                tokio::spawn(follow_fleet(
-                    state.db.clone(),
-                    state.local_machine.clone(),
-                    fleet_sender,
-                    shutdown.clone(),
-                )),
-                catalogue.follow_changes(shutdown.clone()),
-            ],
+            vec![tokio::spawn(follow_fleet(
+                state.db.clone(),
+                state.local_machine.clone(),
+                fleet_sender,
+                shutdown.clone(),
+            ))],
             |followers| followers.iter().for_each(tokio::task::JoinHandle::abort),
         );
-        let catalogue_for_registration = catalogue.clone();
         let module = TasksModule::start(TasksModuleStart {
             pool: state.database.clone(),
             home: user_home()?,
             settings,
             fleet,
-            catalogue: Arc::new(catalogue.clone()),
+            catalogue: catalogue.clone(),
         });
-        if let Err(error) = catalogue_for_registration
+        if let Err(error) = catalogue
             .register_legacy_projects(user_home()?.as_path())
             .await
         {

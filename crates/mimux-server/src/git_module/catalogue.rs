@@ -26,7 +26,7 @@ use mimux_models::{
     NewProject, Project, ProjectColor, ProjectGitRemote, ProjectGroups, ProjectId,
     ProjectMuxSessionName, ProjectName, ProjectPath,
 };
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 
 use crate::state::{AppState, CommittedChange, CommittedChanges};
 
@@ -35,23 +35,16 @@ pub(crate) struct CoreProjectCatalogue {
     db: mimux_infra::app_db::SqliteAppDb,
     database: sqlx::SqlitePool,
     committed_changes: CommittedChanges,
-    changes: watch::Sender<u64>,
 }
 
 impl CoreProjectCatalogue {
     /// Follows core's project and profile commits, which move the catalogue's change counter.
     pub(crate) fn start(state: &AppState) -> std::sync::Arc<Self> {
-        let core_catalogue = std::sync::Arc::new(Self {
+        std::sync::Arc::new(Self {
             db: state.db.clone(),
             database: state.database.clone(),
             committed_changes: state.committed_changes.clone(),
-            changes: watch::Sender::new(0),
-        });
-        tokio::spawn(follow_committed_changes(
-            state.committed_changes.subscribe(),
-            core_catalogue.changes.clone(),
-        ));
-        core_catalogue
+        })
     }
 
     fn published(&self) {
@@ -358,30 +351,7 @@ impl ProjectCatalogue for CoreProjectCatalogue {
     }
 
     fn subscribe_catalogue_changes(&self) -> watch::Receiver<u64> {
-        self.changes.subscribe()
-    }
-}
-
-/// Moves `changes` after each commit to core's projects or profiles, until the server stops
-/// publishing commits.
-async fn follow_committed_changes(
-    mut committed: broadcast::Receiver<CommittedChange>,
-    changes: watch::Sender<u64>,
-) {
-    loop {
-        let moved = match committed.recv().await {
-            Ok(
-                CommittedChange::ProjectCatalog
-                | CommittedChange::ProfileMembership(_)
-                | CommittedChange::ProfileSettings,
-            )
-            | Err(broadcast::error::RecvError::Lagged(_)) => true,
-            Ok(_) => false,
-            Err(broadcast::error::RecvError::Closed) => break,
-        };
-        if moved {
-            changes.send_modify(|generation| *generation += 1);
-        }
+        self.committed_changes.subscribe_catalogue_changes()
     }
 }
 
