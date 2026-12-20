@@ -14,7 +14,7 @@ The server runs under your account and serves the web app. Your phone needs a br
 | Component | Where it runs | What it does |
 | --- | --- | --- |
 | `mimux` and `mimux-server` | Linux and Windows 11, with a macOS source build | Host the web app, run terminals and serve files |
-| [gtl](docs/git/installation-and-update.md) and [pwf](docs/tasks/installation-and-update.md) | Linux today, also planned for Windows 11 | Manage Git projects and Markdown tasks |
+| [gtl](docs/git/installation-and-update.md) and [pwf](docs/tasks/installation-and-update.md) | Linux and Windows 11 | Manage Git projects and Markdown tasks |
 | [mimux-gui](docs/gui.md), [Mimux Shell](docs/gui/quake.md#mimux-shell) and [Mimo](docs/pet.md) | Linux | Use the native terminal, dock it on GNOME or show agent activity with a desktop pet |
 | [Android app](docs/android.md) | Android 8.1 or 9, built from source | Wake computers from a phone on your home network |
 
@@ -22,14 +22,16 @@ For persistent sessions and agent activity, install tmux or herdr-core on Linux 
 
 ## Install on your computer
 
-The first installers will ship through GitHub Releases. For now, [build from source](docs/platform-installation.md#building-from-source) and run `just install cli` in the checkout.
+Download the installer for your computer from [GitHub Releases](https://github.com/matheusb432/mimux/releases). Open a terminal in your project folder and run the script as your regular user. Adjust the path if you saved it elsewhere.
 
-When the installers are available, download the script for your computer from **Releases** in this repository. Run it from the download folder as your regular user.
-
-| System | Planned installer command |
+| System | Installer command |
 | --- | --- |
-| Linux (x86-64 or ARM64) | `bash ./install.sh` |
-| Windows 11 (x86-64), in PowerShell | `.\install.ps1` |
+| Linux (x86-64 or ARM64) | `bash ~/Downloads/install.sh` |
+| Windows 11 (x86-64), in PowerShell | `& "$HOME\Downloads\install.ps1"` |
+
+The installer runs `mimux setup` and names the computer after its hostname. On Linux, choose how to run terminals and type `yes` to add your current folder as a project. Add `~/.local/bin` to your `PATH` if needed. With tmux or herdr-core, sessions survive a server restart. Plain shells end when the server stops.
+
+See the [installation guide](docs/release-installation.md) for the optional Linux desktop tools, unsigned Windows downloads and offline installs. You can also [build from source](docs/platform-installation.md#building-from-source).
 
 To try the web app with sample projects before connecting your phone, run `mimux demo`. Open the printed link in a private browser window on this computer. Press Ctrl+C in the terminal to stop the demo and discard its data.
 
@@ -37,14 +39,7 @@ To try the web app with sample projects before connecting your phone, run `mimux
 
 1. [Set up Tailscale](docs/tailscale-access.md#prerequisites) on both devices. Sign in to the same private network and enable MagicDNS (automatic device names) and HTTPS certificates. Your computer needs permission to configure Tailscale Serve.
 
-2. From your project folder, name the computer and start Mimux. Replace `desk` with the name you want to see on your phone.
-
-   ```sh
-   mimux setup --name desk
-   mimux up
-   ```
-
-   If setup asks, choose how to run terminals and type `yes` to add your current folder as a project. With tmux or herdr-core, your sessions survive a server restart. Plain shells end when the server stops.
+2. To rename the computer, run `mimux setup --name desk` from your project folder, replacing `desk` with the name you want. Start the server with `mimux up`. On Windows, follow the [firewall instructions](docs/platform-installation.md#platform-differences) for terminal traffic.
 
 3. Give devices on your Tailscale network a private HTTPS address for Mimux and open Connections.
 
@@ -55,7 +50,7 @@ To try the web app with sample projects before connecting your phone, run `mimux
 
 4. Scan the QR code with your phone. Copy the six-digit code, add Mimux to your Home Screen, then open it from the new icon and paste the code. The browser and Home Screen app pair separately. If you used the code in the browser, run `mimux pair` for a fresh one.
 
-5. Check that your phone appears in Connections on the computer. Open a project on your phone and select a terminal. If the page loads but the terminal stalls, check [UDP port 7681](docs/connections.md#webtransport-streams) on the computer's Tailscale interface.
+5. Check that your phone appears in Connections on the computer. If your project list is empty, choose **Add project → New project…** on the phone and enter the folder on your computer. Open the project and select a terminal. If the page loads but the terminal stalls, check [UDP port 7681](docs/connections.md#webtransport-streams) on the computer's Tailscale interface.
 
 Run [`mimux doctor`](docs/platform-installation.md#checking-the-setup) if setup fails. For one computer on a trusted private network, you can also [use Caddy with your own HTTPS certificate](docs/connections.md#your-own-https-address).
 
@@ -71,7 +66,7 @@ Run [`mimux doctor`](docs/platform-installation.md#checking-the-setup) if setup 
 
 ## Upgrade or uninstall
 
-Release installs will support `mimux update`. For a source install, stop Mimux with `mimux down`, rebuild from the updated checkout with `just install cli`, then run `mimux setup` and `mimux up`.
+For a release install, run `mimux update`. It restarts the server, so save work in plain shells first. For a source install, stop Mimux with `mimux down`, rebuild from the updated checkout with `just install cli`, then run `mimux setup` and `mimux up`.
 
 Run `mimux uninstall --dry-run` to preview removal. [`mimux uninstall`](docs/platform-installation.md#uninstalling) removes the service, Mimux's Tailscale mapping and agent registrations. It keeps your data and prints the executable paths for you to delete.
 
