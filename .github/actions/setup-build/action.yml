@@ -4,6 +4,12 @@ description: Install native build dependencies and stamp the checked-out version
 runs:
   using: composite
   steps:
+    - name: Make room for native and WebAssembly builds on the disposable runner
+      if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+        df -h .
     - name: Install the Rust toolchain
       shell: bash
       run: |
@@ -21,7 +27,7 @@ runs:
         DEBIAN_FRONTEND: noninteractive
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends gnome-shell libglib2.0-bin jq libssl-dev
+        sudo apt-get install -y --no-install-recommends dbus-user-session gnome-shell libglib2.0-bin jq libssl-dev
         mise bootstrap --only packages --yes
     - name: Install build tools
       shell: bash
