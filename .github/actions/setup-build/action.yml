@@ -55,6 +55,9 @@ runs:
       run: |
         if [[ "$RUNNER_OS" == Linux ]]; then
           mise install --locked zig cargo-deny
+          # Cargo build scripts run outside the checkout where Mise selects Zig.
+          zig=$(mise which zig)
+          echo "${zig%/*}" >> "$GITHUB_PATH"
         fi
         # A globally configured cargo-binstall becomes a dependency of the locked SQLx install.
         mise install --locked cargo:sqlx-cli
