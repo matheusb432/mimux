@@ -69,6 +69,7 @@ The server reads the settings below from Mimux's `config.toml` when it starts, a
 
 These contact a remote only when you use them:
 
+- `mimux update` requests checksums and archives for your platform from GitHub Releases, using `GITHUB_TOKEN` if set. With `--from`, the download comes from the specified URL without that token, or from local files without a download.
 - `gtl push` and `gtl project push` push commits to the branch's upstream, and `gtl pull` and `gtl project pull` fetch from `origin`.
 - `gtl tag --state` compares tags with `origin`, and `gtl tag push` and `gtl tag bump --push` push tags to it.
 - Push and Push all in mimux-gui's Branches panel and in the Branches section of the browser app's Home, Push in the git window, and `p` in [gtl's terminal pager](git/diffs.md#terminal-pager) push commits to the branch's upstream.

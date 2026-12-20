@@ -94,6 +94,9 @@ pub enum Command {
     Data(DataArgs),
     /// Choose how terminals run on first setup, name this machine and register the stopped service.
     Setup(SetupArgs),
+    /// Replace this release installation and restart its service.
+    #[cfg(any(target_os = "linux", windows))]
+    Update(crate::update::Arguments),
     /// Start the registered Mimux user service.
     Up,
     /// Stop the registered Mimux user service.

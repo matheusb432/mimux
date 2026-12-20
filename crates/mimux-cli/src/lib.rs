@@ -38,6 +38,8 @@ mod terminal;
 #[cfg(unix)]
 mod tmux;
 mod uninstall;
+#[cfg(any(target_os = "linux", windows))]
+mod update;
 mod wake;
 mod workspace;
 
