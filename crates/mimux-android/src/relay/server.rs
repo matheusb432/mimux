@@ -137,18 +137,17 @@ pub(super) async fn run(
                         tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
                     }
                 },
-                incoming = next_session(web_transport.as_ref()) => match incoming {
-                    Some(incoming) => {
-                        if let Some(web_transport) = &mut web_transport {
-                            web_transport.take(incoming);
-                        }
-                    }
-                    None => {
+                incoming = next_session(web_transport.as_ref()) => {
+                    let Some(incoming) = incoming else {
                         log::warn!("the wake relay lost its WebTransport listener at {listen}");
                         web_transport = None;
                         certificate_checks.reset_after(settings.address_check_interval);
+                        continue;
+                    };
+                    if let Some(web_transport) = &mut web_transport {
+                        web_transport.take(incoming);
                     }
-                },
+                }
                 _ = certificate_checks.tick() => match &mut web_transport {
                     Some(web_transport) => web_transport.refresh_certificates(),
                     None => web_transport = bind_web_transport(listen, &shared, certificates.as_ref()),
