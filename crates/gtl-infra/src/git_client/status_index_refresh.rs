@@ -63,6 +63,16 @@ struct ReadStart {
 
 impl ReadStart {
     fn now() -> Self {
+        // Linux can stamp a later inode change with the current coarse tick, which
+        // predates a fine clock reading even when the write happened during status.
+        #[cfg(target_os = "linux")]
+        let now = {
+            use rustix::time::{ClockId, clock_gettime};
+
+            SystemTime::UNIX_EPOCH
+                + Duration::try_from(clock_gettime(ClockId::RealtimeCoarse)).unwrap_or_default()
+        };
+        #[cfg(not(target_os = "linux"))]
         let now = SystemTime::now();
         let racy_from = now
             .checked_sub(RACY_MARGIN)
@@ -336,6 +346,18 @@ mod tests {
         FileTime::from_system_time(SystemTime::now() - Duration::from_secs(10))
     }
 
+    // Filter reuse requires the inode change to predate the first comparison.
+    fn prepare_stale_stat(path: &std::path::Path) -> anyhow::Result<()> {
+        filetime::set_file_mtime(path, not_racy_mtime())?;
+        let changed = SystemTime::now();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while SystemTime::from(super::ReadStart::now().changes_from) <= changed {
+            anyhow::ensure!(std::time::Instant::now() < deadline, "status clock stalled");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+
     fn committed_file(contents: &str) -> TestRepository {
         let repository = TestRepository::new();
         repository.write("file", contents);
@@ -521,7 +543,7 @@ mod tests {
         repository.write("asset.bin", "content");
         repository.commit_all("initial");
         repository.write("asset.bin", "content");
-        filetime::set_file_mtime(repository.path().join("asset.bin"), not_racy_mtime())?;
+        prepare_stale_stat(&repository.path().join("asset.bin"))?;
         let cleans = || {
             std::fs::read_to_string(&cleans_path)
                 .unwrap_or_default()
@@ -559,7 +581,7 @@ mod tests {
         repository.write("asset.bin", "content");
         repository.commit_all("initial");
         let asset = repository.path().join("asset.bin");
-        filetime::set_file_mtime(&asset, not_racy_mtime())?;
+        prepare_stale_stat(&asset)?;
         let cleans = || {
             std::fs::read_to_string(&cleans_path)
                 .unwrap_or_default()
@@ -580,7 +602,7 @@ mod tests {
             assert_eq!(cleans(), cleans_before, "size change, round {round}");
 
             repository.write("asset.bin", "content");
-            filetime::set_file_mtime(&asset, not_racy_mtime())?;
+            prepare_stale_stat(&asset)?;
             for _ in 0..3 {
                 assert_eq!(
                     changed_files(&root)?,
