@@ -29,7 +29,13 @@ jobs:
           path: crates/mimux-server/browser-dist
       - name: Build and package the Windows executables
         run: |
-          cargo build --locked --release --target "$TARGET" -p mimux -p gtl-cli -p pwf-app --features pwf-app/nvim,pwf-app/mcp
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static' \
+            cargo build --locked --release --target "$TARGET" -p mimux -p gtl-cli -p pwf-app --features pwf-app/nvim,pwf-app/mcp
+          imports=$(llvm-readobj --coff-imports target/"$TARGET"/release/*.exe)
+          if grep -Ei 'Name: (vcruntime|msvcp|concrt|vcomp)[0-9][[:alnum:]_]*\.dll' <<< "$imports"; then
+            echo 'Windows archives must run without the Visual C++ Redistributable.' >&2
+            exit 1
+          fi
           just licenses "$TARGET"
           just package "$TARGET"
       - name: Install the checksummed archive
