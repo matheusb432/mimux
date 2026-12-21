@@ -32,6 +32,7 @@ use crate::rgb_color::{RgbColor, RgbColorError};
 pub const VIEWABLE_FILE_EXTENSIONS_MAX: usize = 32;
 
 const VIEWABLE_FILE_EXTENSION_BYTES_MAX: usize = 32;
+const PROJECT_MUX_SESSION_NAME_BYTES_MAX: usize = 64;
 
 /// Names one normalized file extension that terminal output may identify.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -1010,7 +1011,7 @@ fn is_project_name(raw: &str) -> bool {
 }
 
 fn is_project_mux_session_name(value: &str) -> bool {
-    (1..=64).contains(&value.len())
+    (1..=PROJECT_MUX_SESSION_NAME_BYTES_MAX).contains(&value.len())
         && !value.starts_with("scratch-")
         && value
             .bytes()

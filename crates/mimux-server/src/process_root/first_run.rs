@@ -98,7 +98,8 @@ fn first_project(directory: ProjectPath) -> anyhow::Result<NewProject> {
     let id = ProjectId::try_new(draft.project_id).or_else(|_| ProjectId::try_new("APP".into()))?;
     let name = ProjectName::try_new(draft.display_name)
         .or_else(|_| ProjectName::try_new("First project".into()))?;
-    let session = ProjectMuxSessionName::try_new(id.as_ref().to_ascii_lowercase())?;
+    let session = ProjectMuxSessionName::try_new(draft.mux_session_name)
+        .or_else(|_| ProjectMuxSessionName::try_new(id.as_ref().to_ascii_lowercase()))?;
     Ok(NewProject::new(id, name, directory, session))
 }
 

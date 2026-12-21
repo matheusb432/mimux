@@ -1,4 +1,7 @@
-use super::{Project, ProjectId, ProjectName, ProjectPath};
+use super::{
+    PROJECT_MUX_SESSION_NAME_BYTES_MAX, Project, ProjectId, ProjectMuxSessionName, ProjectName,
+    ProjectPath,
+};
 
 /// The text of a project's identifying fields while a form edits them, unparsed.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -41,7 +44,8 @@ impl ProjectTextDraft {
             .collect();
         let project_id = ProjectId::try_new(candidate).map_or_default(|id| id.to_string());
         Self {
-            mux_session_name: project_id.to_ascii_lowercase(),
+            mux_session_name: suggested_session_name(name)
+                .map_or_else(|| project_id.to_ascii_lowercase(), |name| name.to_string()),
             project_id,
             display_name: ProjectName::try_new(name.to_owned())
                 .map_or_default(|name| name.to_string()),
@@ -90,18 +94,56 @@ impl ProjectTextDraft {
     }
 }
 
+/// `folder` in the characters a session name takes, with one hyphen for each run of others, or
+/// none when that leaves no valid name.
+fn suggested_session_name(folder: &str) -> Option<ProjectMuxSessionName> {
+    let mut name = String::with_capacity(folder.len());
+    for character in folder
+        .chars()
+        .map(|character| character.to_ascii_lowercase())
+    {
+        if character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_' {
+            name.push(character);
+        } else if !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    let separators = ['-', '_'];
+    let mut name = name.trim_matches(separators).to_owned();
+    name.truncate(PROJECT_MUX_SESSION_NAME_BYTES_MAX);
+    ProjectMuxSessionName::try_new(name.trim_end_matches(separators).to_owned()).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn directory_suggestions_use_the_basename_and_a_deterministic_id() {
+    fn a_folder_names_the_project_and_its_session_and_suggests_a_deterministic_id() {
         let values = ProjectTextDraft::suggested_from_directory(
-            &ProjectPath::try_new("/any/path/my-project".into()).unwrap(),
+            &ProjectPath::try_new("/any/path/notes-app".into()).unwrap(),
         );
-        assert_eq!(values.display_name, "my-project");
-        assert_eq!(values.project_id, "MPRJ");
-        assert_eq!(values.mux_session_name, "mprj");
+        assert_eq!(values.display_name, "notes-app");
+        assert_eq!(values.project_id, "NTSP");
+        assert_eq!(values.mux_session_name, "notes-app");
+    }
+
+    #[test]
+    fn a_suggested_session_name_keeps_to_the_session_name_rules() {
+        let long = "a".repeat(80);
+        for (folder, expected) in [
+            ("My Project.v2", "my-project-v2"),
+            ("_drafts_", "drafts"),
+            ("web & api", "web-api"),
+            ("2048", "2048"),
+            ("scratch-pad", "scrt"),
+            (long.as_str(), &long[..64]),
+        ] {
+            let values = ProjectTextDraft::suggested_from_directory(
+                &ProjectPath::try_new(format!("/src/{folder}").into()).unwrap(),
+            );
+            assert_eq!(values.mux_session_name, expected, "{folder}");
+        }
     }
 
     #[test]
@@ -133,7 +175,7 @@ mod tests {
         let replaced = cleared.with_directory("/srv/terminal".to_owned(), true);
         assert_eq!(replaced.project_id, "TRMN");
         assert_eq!(replaced.display_name, "terminal");
-        assert_eq!(replaced.mux_session_name, "trmn");
+        assert_eq!(replaced.mux_session_name, "terminal");
     }
 
     #[test]
@@ -147,7 +189,6 @@ mod tests {
                 &ProjectPath::try_new(directory.into()).unwrap(),
             );
             assert_eq!(values.project_id, expected);
-            assert_eq!(values.mux_session_name, expected.to_ascii_lowercase());
         }
     }
 
@@ -161,7 +202,12 @@ mod tests {
                 values.project_id.is_empty(),
                 "unexpected ID for {directory}"
             );
-            assert_eq!(values.mux_session_name, "");
+        }
+        for directory in ["/", "/src/日本語"] {
+            let values = ProjectTextDraft::suggested_from_directory(
+                &ProjectPath::try_new(directory.into()).unwrap(),
+            );
+            assert_eq!(values.mux_session_name, "", "{directory}");
         }
         let root =
             ProjectTextDraft::suggested_from_directory(&ProjectPath::try_new("/".into()).unwrap());

@@ -98,7 +98,7 @@ fn interactive_setup_adds_the_chosen_directory_once_and_keeps_later_edits() -> T
     assert_eq!(active["projects"], serde_json::json!(["MPRJ"]));
     let project = fixture.api_json(port, &["project", "get", "MPRJ"])?;
     assert_eq!(project["directory"], directory.to_string_lossy().as_ref());
-    assert_eq!(project["mux_session_name"], "mprj");
+    assert_eq!(project["mux_session_name"], "my-project");
 
     fixture.api_success(port, &["settings", "shell-lifecycle", "tmux"])?;
     let id = result_id(&active)?;

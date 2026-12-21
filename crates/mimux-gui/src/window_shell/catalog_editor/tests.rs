@@ -486,7 +486,7 @@ fn a_folder_suggests_a_new_projects_fields_until_the_user_edits_each() {
     let details = fixture.view().project.unwrap();
     assert_eq!(details.project_id.text, "MBLO");
     assert_eq!(details.display_name.text, "mobile");
-    assert_eq!(details.session_name.text, "mblo");
+    assert_eq!(details.session_name.text, "mobile");
     assert_eq!(details.joins_profile.as_deref(), Some("Work"));
 
     fixture.edit(ProjectEdit::DisplayName("Phone app".to_owned()));
@@ -495,7 +495,7 @@ fn a_folder_suggests_a_new_projects_fields_until_the_user_edits_each() {
     let details = fixture.view().project.unwrap();
     assert_eq!(details.project_id.text, "app");
     assert_eq!(details.display_name.text, "Phone app");
-    assert_eq!(details.session_name.text, "app");
+    assert_eq!(details.session_name.text, "garden");
 
     let [create] = fixture.command(CatalogEditorCommand::Save);
     let CatalogEditorRequestKind::CreateProject {

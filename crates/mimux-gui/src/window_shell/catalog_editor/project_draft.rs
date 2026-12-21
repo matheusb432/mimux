@@ -223,7 +223,7 @@ impl ProjectDraft {
         )
     }
 
-    /// The session name follows the ID until the user gives it another one.
+    /// The session name follows the ID until the folder or the user gives it another one.
     fn set_project_id(&mut self, id: String) {
         if self.saved.is_some() {
             return;
