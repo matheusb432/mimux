@@ -39,6 +39,13 @@ pub(crate) enum LostServerCommand {
     OpenLocalShell,
 }
 
+/// The button the panel puts first and highlights.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LeadingAction {
+    RetryNow,
+    StartServer,
+}
+
 pub(crate) type LostServerHandler = Rc<dyn Fn(LostServerCommand)>;
 
 /// Where the panel's Start server request stands.
@@ -67,7 +74,7 @@ pub(crate) struct LostServerPanel {
 }
 
 impl LostServerPanel {
-    pub(crate) fn new(handler: LostServerHandler) -> Rc<Self> {
+    pub(crate) fn new(leading: LeadingAction, handler: LostServerHandler) -> Rc<Self> {
         let title = gtk4::Label::builder()
             .xalign(0.0)
             .hexpand(true)
@@ -82,7 +89,7 @@ impl LostServerPanel {
             .xalign(0.0)
             .css_classes(["lost-server-explanation"])
             .build();
-        let actions = Actions::new();
+        let actions = Actions::new(leading);
         let notice = gtk4::Label::builder()
             .wrap(true)
             .xalign(0.0)
@@ -264,7 +271,8 @@ fn head(title: &gtk4::Label, countdown: &gtk4::Label) -> gtk4::Box {
     head
 }
 
-/// Retry now, Start server, Local shell, and the Details link at the row's end.
+/// Retry now and Start server, the leading one first, then Local shell, and the Details link at the
+/// row's end.
 struct Actions {
     row: gtk4::Box,
     retry: gtk4::Button,
@@ -276,9 +284,14 @@ struct Actions {
 }
 
 impl Actions {
-    fn new() -> Self {
-        let retry = button("Retry now", &["lost-server-button", "retry"]);
+    fn new(leading: LeadingAction) -> Self {
+        let retry = button("Retry now", &["lost-server-button"]);
         let start = button("Start server", &["lost-server-button"]);
+        let (first, second) = match leading {
+            LeadingAction::RetryNow => (&retry, &start),
+            LeadingAction::StartServer => (&start, &retry),
+        };
+        first.add_css_class("leading");
         let local_shell = button("Local shell", &["lost-server-button"]);
         local_shell.set_tooltip_text(Some(
             "Opens a shell on this computer, outside the Mimux server and the phone",
@@ -315,8 +328,8 @@ impl Actions {
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(8)
             .build();
-        row.append(&retry);
-        row.append(&start);
+        row.append(first);
+        row.append(second);
         row.append(&local_shell);
         row.append(&details);
         Self {

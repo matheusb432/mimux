@@ -1353,12 +1353,12 @@ button.lost-server-button:hover {
   background-color: alpha(@mimux_text, 0.14);
 }
 
-button.lost-server-button.retry {
+button.lost-server-button.leading {
   color: mix(@mimux_text, @mimux_accent, 0.4);
   background-color: alpha(@mimux_accent, 0.24);
 }
 
-button.lost-server-button.retry:hover {
+button.lost-server-button.leading:hover {
   background-color: alpha(@mimux_accent, 0.32);
 }
 

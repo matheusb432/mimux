@@ -30,7 +30,7 @@ use tokio::sync::watch;
 use crate::{
     empty_page::EmptyPage,
     glass_look::{BandGlass, ColumnGlass, PanelGlass},
-    lost_server_panel::{LostServerHandler, LostServerPanel, StartState},
+    lost_server_panel::{LeadingAction, LostServerHandler, LostServerPanel, StartState},
     scratch_frame,
     shader_workshop::ShaderWorkshop,
     stage_card_glass::StageCard,
@@ -86,7 +86,7 @@ impl ContentArea {
         let scratch_frame = scratch_frame::new();
         overlay.add_overlay(&scratch_frame);
         overlay.add_overlay(empty.widget());
-        let lost_server = LostServerPanel::new(lost_server);
+        let lost_server = LostServerPanel::new(LeadingAction::RetryNow, lost_server);
         overlay.add_overlay(lost_server.widget());
         let start_column: Rc<Cell<StartColumn>> = Rc::default();
         let top_inset: Rc<Cell<u32>> = Rc::default();

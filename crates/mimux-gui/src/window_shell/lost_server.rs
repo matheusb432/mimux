@@ -14,6 +14,8 @@ pub const SERVER_UNREACHABLE: &str = "Server unreachable";
 pub const SERVER_REFUSED: &str = "Server refused the window";
 /// The panel's title while the server does not answer.
 pub const LOST_SERVER_TITLE: &str = "Lost the Mimux server";
+/// The panel's title in a window that opens before the server ever answered it.
+pub const SERVER_STOPPED_TITLE: &str = "The Mimux server isn't running";
 const REFUSED_SERVER_TITLE: &str = "The Mimux server refused this window";
 
 /// The panel over the content area while the window cannot reach its server or the server

@@ -34,10 +34,12 @@ The window carries on with what you launched once the server is ready. **Check a
 
 ## When the server does not answer
 
-The window shows **Lost the Mimux server** and keeps retrying, at growing intervals. Your sessions keep running, and your tabs come back when the server answers.
+If the server is not running when you launch the session window, it says **The Mimux server isn't running** and opens your workspace once the server answers. If a running server stops, the window shows **Lost the Mimux server**. Your sessions keep running, and your tabs come back when the server answers.
+
+Both keep retrying, and offer:
 
 - **Retry now** tries at once.
-- **Start server** starts the Mimux service, as `mimux up` does, or says why it could not, such as when `mimux setup` has not registered it.
+- **Start server** starts the Mimux service, as `mimux up` does, or says why it could not. If it says Mimux isn't set up yet, run `mimux setup` in a terminal first.
 - **Details** shows the error.
 - **Local shell**, in the quake, opens a [plain shell](quake.md#without-a-server) while you wait.
 

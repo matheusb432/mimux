@@ -14,11 +14,11 @@ It reads your Ghostty configuration, so your fonts, colors, and keybindings carr
 ## Your first launch
 
 The window opens on the session palette, a search over your projects and running sessions. A session is a terminal that tmux or herdr-core keeps running after you close its tab or the window.
-Pick a project and press Enter to start its session in a tab. Later launches bring your tabs back.
+Pick a project and press Enter to start its session in a tab. With no project yet, choose **New project…** and give it a folder. Later launches bring your tabs back.
 
-If the window asks you to choose tmux or herdr-core or to create a profile, follow [Finish setup](gui/launch.md#finish-setup). If it says **Lost the Mimux server**, choose **Start server**.
+If the window asks you to choose tmux or herdr-core or to create a profile, follow [Finish setup](gui/launch.md#finish-setup). If it says **The Mimux server isn't running**, choose **Start server**.
 
-The tabs across the top belong to a profile, a named group of projects. The buttons above them open the Agents sidebar, switch profiles, open a new tab, open the palette, and show the Branches panel.
+The tabs across the top belong to a profile, a named group of projects. The buttons above them open the Agents sidebar, switch profiles, open a new tab, open the palette, and show the Branches panel. Hover over the last three for their keys.
 
 ## Keys and mouse
 

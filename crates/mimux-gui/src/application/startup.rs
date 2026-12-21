@@ -11,17 +11,20 @@ use std::{
 use gtk4::{gio, glib, prelude::*};
 use mimux_gui::{
     server_access::can_retry,
-    window_shell::lost_server::{LOST_SERVER_TITLE, LostServerView},
+    window_shell::lost_server::{LostServerView, SERVER_STOPPED_TITLE},
 };
 use mimux_models::{connections::ConfiguredServerPort, ghostty::config::GhosttyConfig};
 
 use crate::{
-    lost_server_panel::{LostServerCommand, LostServerHandler, LostServerPanel, StartState},
+    lost_server_panel::{
+        LeadingAction, LostServerCommand, LostServerHandler, LostServerPanel, StartState,
+    },
     once_timer::OnceTimer,
     server_check::{self, Action, Setup},
     server_start,
     style::{self, ChromeColors},
     window_role::WindowRole,
+    window_view::WINDOW_TITLE,
 };
 
 const RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -98,10 +101,10 @@ impl Recovery {
         profile: Option<String>,
     ) -> Rc<Self> {
         let recovery: Rc<Self> = Rc::new_cyclic(|weak: &std::rc::Weak<Self>| {
-            let panel = LostServerPanel::new(handler(weak.clone()));
+            let panel = LostServerPanel::new(LeadingAction::StartServer, handler(weak.clone()));
             let window = gtk4::ApplicationWindow::builder()
                 .application(application)
-                .title("Mimux — Server unreachable")
+                .title(WINDOW_TITLE)
                 .default_width(640)
                 .default_height(360)
                 .titlebar(&gtk4::HeaderBar::new())
@@ -115,10 +118,10 @@ impl Recovery {
                 port,
                 profile,
                 view: RefCell::new(LostServerView {
-                    title: LOST_SERVER_TITLE,
+                    title: SERVER_STOPPED_TITLE,
                     cause: String::new(),
                     retry_at: Some(Instant::now()),
-                    explanation: "This window opens your workspace as soon as the server answers. Your sessions keep running.".to_owned(),
+                    explanation: "Start it to open your workspace. This window continues once the server answers.".to_owned(),
                     local_shell: false,
                 }),
                 checking: Cell::new(false),
@@ -141,7 +144,7 @@ impl Recovery {
 
     fn failed(self: &Rc<Self>, error: &anyhow::Error) {
         if self.onboarding.take().is_some() {
-            self.window.set_title(Some("Mimux — Server unreachable"));
+            self.window.set_title(Some(WINDOW_TITLE));
             self.window.set_child(Some(self.panel.widget()));
         }
         let mut view = self.view.borrow_mut();

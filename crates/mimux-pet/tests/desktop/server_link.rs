@@ -61,9 +61,9 @@ exec "$0.real" "$@"
     .context("Mimo trails the unplugged cord")?;
     desktop.point_at_pet(pet)?;
     desktop.input(&["click", "1"])?;
-    let recovery_title = "Mimux — Server unreachable";
+    let gui_title = "Mimux";
     let recovery = wait_for("the real GUI shows its startup recovery panel", || {
-        desktop.gui_window(recovery_title)
+        desktop.gui_window(gui_title)
     })
     .with_context(|| {
         format!(
@@ -82,19 +82,20 @@ exec "$0.real" "$@"
         command
     };
     assert!(gui_command(&desktop).arg("settings").status()?.success());
-    assert_eq!(desktop.gui_window(recovery_title)?, Some(recovery));
+    assert_eq!(desktop.gui_window(gui_title)?, Some(recovery));
     desktop.mimux.restart()?;
     poll_until(Duration::from_secs(12), || {
         Ok((!unplugged(&desktop)?).then_some(()))
     })?
     .context("Mimo reconnects")?;
-    poll_until(Duration::from_secs(15), || {
-        Ok(desktop.gui_window(recovery_title)?.is_none().then_some(()))
-    })?
-    .context("the recovered GUI leaves its startup panel")?;
-    wait_for("the GUI's session window opens", || {
-        desktop.gui_window("Mimux")
-    })
+    wait_for(
+        "the GUI's session window replaces its startup panel",
+        || {
+            Ok(desktop
+                .gui_window(gui_title)?
+                .filter(|window| *window != recovery))
+        },
+    )
     .with_context(|| {
         format!(
             "GUI log: {}",

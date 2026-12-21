@@ -746,10 +746,7 @@ async function checks(record) {
         await waitFor("the docked quake", () =>
           sameRect(frameOf(quake), dockRect(quake)),
         );
-        expect(
-          windowTitled("Mimux — Server unreachable") === undefined,
-          "no recovery window opens",
-        );
+        expect(windowTitled("Mimux") === undefined, "no recovery window opens");
         // The panel rises over the terminal after the window maps.
         await sleep(2000);
         await shoot("quake-without-server");

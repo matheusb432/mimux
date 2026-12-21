@@ -89,7 +89,8 @@ impl ServerStart {
                 StartNotice::Waiting("The Mimux service already runs; waiting for it to answer.")
             }
             Self::NotRegistered => StartNotice::Failure(
-                "The Mimux service is not set up; run `mimux setup` first.".to_owned(),
+                "Mimux isn't set up yet. Run `mimux setup` in a terminal, then choose Start server."
+                    .to_owned(),
             ),
             Self::Failed(message) => {
                 StartNotice::Failure(format!("The Mimux service did not start: {message}"))
@@ -129,7 +130,8 @@ mod tests {
         assert_eq!(
             ServerStart::NotRegistered.notice(),
             StartNotice::Failure(
-                "The Mimux service is not set up; run `mimux setup` first.".to_owned()
+                "Mimux isn't set up yet. Run `mimux setup` in a terminal, then choose Start server."
+                    .to_owned()
             )
         );
         let failed = ServerStart::Failed(
