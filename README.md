@@ -1,91 +1,123 @@
 # Mimux
 
-Mimux is a **terminal-based agentic development environment (ADE)**. Run Claude Code or Codex in project terminals, delegate work across repositories and inspect the resulting Git changes. Pick up the same sessions on your phone to follow a build or answer a permission request away from your desk.
+Mimux is a **terminal-based agentic development environment (ADE)**. Run Claude Code or Codex in project terminals on your computer, then open the same sessions on your phone to follow a build, answer a permission request or push a commit.
 
-[Install Mimux](#install-on-your-computer) · [Pair your phone](#pair-your-phone) · [Explore the architecture](docs/architecture.md) · [All guides](docs/README.md)
+It runs on your own machine under your account, and there is no Mimux account to create.
 
-| [![Orchestrating agents across projects](docs/demo/agents.jpg)](docs/demo/agents.mp4) | [![Switch between phone and desktop](docs/demo/mimux.jpg)](docs/demo/mimux.mp4) | [![Push a commit from your phone](docs/demo/controls.jpg)](docs/demo/controls.mp4) |
-| :---: | :---: | :---: |
-| [▶ Across projects · 0:53](docs/demo/agents.mp4) | [▶ Switch devices · 0:38](docs/demo/mimux.mp4) | [▶ Git controls · 0:58](docs/demo/controls.mp4) |
+[Install](#install-on-your-computer) · [Pair your phone](#pair-your-phone) · [How it works](docs/architecture.md) · [All guides](docs/README.md)
 
-## Coordinate agents across projects
+[![A Claude Code session open on a phone and on the desktop](docs/demo/mimux.jpg)](docs/demo/mimux.mp4)
 
-Your app builds, but the installer fails. In the first demo, an agent in the app project asks an agent in the tooling project to fix the installer. The first agent reads the reply, runs the installed app and records the result in the task. You can open either terminal to see what happened.
+More demos: [push a commit from your phone](docs/phone-controls.md) · [an agent asks another project's agent for a fix](docs/agent-orchestration.md)
 
-[Follow the illustrated handoff](docs/agent-orchestration.md) or [see how agents use terminal and task tools](docs/architecture.md).
+## Compared with tmux over SSH
 
-## Try it on your computer
+You can keep tmux. If you choose it during setup, Mimux uses your normal tmux server: the sessions you already have show up in the app, and the ones you start in Mimux show up in `tmux ls`. On top of that:
 
-With Mimux installed, run `mimux demo` and open the printed link in a private browser window on your computer. Explore the sample projects and terminals before pairing a phone. Press Ctrl+C in the terminal to stop the demo and discard its data.
+- Home shows which agents are working, waiting for you or done, across all your projects. You can allow or deny a Claude Code permission request there without opening its terminal.
+- Your phone gets a notification when a session needs you and nobody is looking at it.
+- The phone terminal has a row of keys for Esc, Tab, Ctrl and arrows, plus buttons you can place yourself, such as one for `git push`. You can also browse, preview and upload files.
+- Agents can start other agents. An agent in your app project can ask one in your tooling project to fix the installer, read its reply and check the result. [Follow that handoff](docs/agent-orchestration.md).
 
 <p>
   <img src="docs/demo/home.png" width="280" alt="Mimux showing a request to run cargo test and two projects with agent activity">
   <img src="docs/demo/terminal.png" width="280" alt="A phone terminal showing the source and files of the same sample project">
 </p>
 
-Mimux runs under your account and serves a web app you can add to your phone's Home Screen. Your browser needs WebTransport to stream terminals.
-
-## Choose what to install
-
-| Component | Where it runs | What it does |
-| --- | --- | --- |
-| `mimux` and `mimux-server` | Linux and Windows 11, with a macOS source build | Host the web app, run terminals and serve files |
-| [gtl](docs/git/installation-and-update.md) and [pwf](docs/tasks/installation-and-update.md) | Linux and Windows 11 | Manage Git projects and Markdown tasks |
-| [mimux-gui](docs/gui.md), [Mimux Shell](docs/gui/quake.md#mimux-shell) and [Mimo](docs/pet.md) | Linux | Use the native terminal, dock it on GNOME or show agent activity with a desktop pet |
-| [Android app](docs/android.md) | Android 8.1 or 9, built from source | Wake computers from a phone on your home network |
-
-For persistent sessions and agent activity, install tmux or herdr-core on Linux or macOS before setup. Windows uses plain shells. See [platform requirements](docs/platform-installation.md) for details.
-
 ## Install on your computer
 
-Download the installer for your computer from [GitHub Releases](https://github.com/matheusb432/mimux/releases). Open a terminal in your project folder and run the script as your regular user. Adjust the path if you saved it elsewhere.
+You need Linux (x86-64 or ARM64) with systemd, or Windows 11 (x86-64). On macOS, [build from source](docs/platform-installation.md#building-from-source).
 
-| System | Installer command |
-| --- | --- |
-| Linux (x86-64 or ARM64) | `bash ~/Downloads/install.sh` |
-| Windows 11 (x86-64), in PowerShell | `& "$HOME\Downloads\install.ps1"` |
+On Linux, install a session manager first. It keeps your terminals running when Mimux restarts and lets Mimux see what your agents are doing. Setup recommends [herdr-core](docs/platform-installation.md#phone-and-desktop-prerequisites), which also opens Git, tasks and a scratch shell inside the same tab, as in the videos. If you already live in tmux, use that. On Windows, terminals are plain shells that end when Mimux stops, without agent activity or notifications.
 
-The installer runs `mimux setup` and names the computer after its hostname. On Linux, choose how to run terminals and type `yes` to add your current folder as a project. Add `~/.local/bin` to your `PATH` if needed. With tmux or herdr-core, sessions survive a server restart. Plain shells end when the server stops.
+Run the installer from a project folder, as your regular user.
 
-See the [installation guide](docs/release-installation.md) for the optional Linux desktop tools, unsigned Windows downloads and offline installs. You can also [build from source](docs/platform-installation.md#building-from-source).
+**Linux**
+
+```sh
+curl -fsSL https://github.com/matheusb432/mimux/releases/latest/download/install.sh -o /tmp/mimux-install.sh
+bash /tmp/mimux-install.sh
+```
+
+**Windows 11**, in PowerShell
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+curl.exe -fsSL https://github.com/matheusb432/mimux/releases/latest/download/install.ps1 -o "$env:TEMP\mimux-install.ps1"
+& "$env:TEMP\mimux-install.ps1"
+```
+
+On Linux, the installer asks how to run your terminals and whether to add the current folder as your first project. If it says `~/.local/bin` is not on your `PATH`, add it. Then start Mimux and open it in your browser:
+
+```sh
+mimux connect
+```
+
+To look around with sample projects instead, run `mimux demo` and open the link it prints. Ctrl+C stops the demo and deletes its data.
+
+If the computer is a server you only reach over SSH, run `loginctl enable-linger` once so Mimux and its terminals keep running after you log out.
+
+The [installation guide](docs/release-installation.md) covers checksums, offline installs and the optional Linux desktop apps.
 
 ## Pair your phone
 
-1. [Set up Tailscale](docs/tailscale-access.md#prerequisites) on both devices. Sign in to the same private network and enable MagicDNS (automatic device names) and HTTPS certificates. Your computer needs permission to configure Tailscale Serve.
+The phone reaches your computer through [Tailscale](https://tailscale.com/download), a private network between your own devices. Mimux never opens a public address. Use Chrome on Android or an up-to-date iPhone.
 
-2. To rename the computer, run `mimux setup --name desk` from your project folder, replacing `desk` with the name you want. Start the server with `mimux up`. On Windows, follow the [firewall instructions](docs/platform-installation.md#platform-differences) for terminal traffic.
+1. Install Tailscale on both devices and sign in to the same network. In Tailscale's DNS settings, enable [MagicDNS and HTTPS certificates](docs/tailscale-access.md#prerequisites). On Linux, let your user manage Tailscale:
 
-3. Give devices on your Tailscale network a private HTTPS address for Mimux and open Connections.
+   ```sh
+   sudo tailscale set --operator=$USER
+   ```
+
+2. Give Mimux a private HTTPS address, then print a pairing code.
 
    ```sh
    mimux tailscale enable
    mimux connect
    ```
 
-4. Scan the QR code with your phone. Copy the six-digit code, add Mimux to your Home Screen, then open it from the new icon and paste the code. The browser and Home Screen app pair separately. If you used the code in the browser, run `mimux pair` for a fresh one.
+3. Scan the QR code with your phone. Tap **Copy code**, add Mimux to your Home Screen, open it from the new icon and tap **Paste code**. The browser and the Home Screen app pair separately, so if you continue in the browser, run `mimux pair` for another code.
 
-5. Check that your phone appears in Connections on the computer. If your project list is empty, choose **Add project → New project…** on the phone and enter the folder on your computer. Open the project and select a terminal. If the page loads but the terminal stalls, check [UDP port 7681](docs/connections.md#webtransport-streams) on the computer's Tailscale interface.
+4. Tap your project to open its terminal. If the list is empty, choose **Add project → New project…** and enter the folder on your computer.
 
-Run [`mimux doctor`](docs/platform-installation.md#checking-the-setup) if setup fails. For one computer on a trusted private network, you can also [use Caddy with your own HTTPS certificate](docs/connections.md#your-own-https-address).
+If the page loads but the terminal stays empty, the computer's firewall is probably blocking UDP port 7681. With ufw, run `sudo ufw allow in on tailscale0 to any port 7681 proto udp`. On Windows, use the [firewall rule](docs/platform-installation.md#platform-differences) the installer prints. For anything else, `mimux doctor` checks the setup and says how to fix each problem.
 
-## After pairing
+You can also use [your own HTTPS address](docs/connections.md#your-own-https-address) instead of Tailscale.
 
-- Run `mimux autostart enable` to start Mimux at login. Use `mimux down` and `mimux up` to stop and start it yourself.
-- [Connect Claude Code or Codex](docs/README.md#connect-claude-code-or-codex) to see activity and give agents terminal and task tools through the Model Context Protocol (MCP).
-- Browse the [guides](docs/README.md) for configuration, desktop features and troubleshooting.
+## Connect your agents
+
+```sh
+mimux agents install
+```
+
+This lets Mimux show what Claude Code and Codex are doing, and gives them tools to work with terminals and tasks. It adds hooks and MCP servers to their settings; add `--dry-run` to see the changes first. Restart any running agents afterwards. Codex asks you to trust the new hooks.
+
+For notifications, open **Settings → System** in the Home Screen app and turn on **Push notifications on this device**.
+
+## The other parts
+
+| Part | What it does |
+| --- | --- |
+| [gtl](docs/git/git-workflows.md) | Shows, commits and pushes Git changes across your projects |
+| [pwf](docs/tasks/tasks.md) | Keeps tasks as Markdown files that you and your agents can read and update |
+| [mimux-gui](docs/gui.md) | A native Linux terminal for the same sessions, with an optional drop-down window on [GNOME](docs/gui/quake.md#mimux-shell) |
+| [Mimo](docs/pet.md) | A Linux desktop pet that reacts to your agents |
+| [Wake app](docs/android.md) | Turns an old Android 8.1 or 9 phone at home into a switch that wakes your computers |
+
+gtl and pwf come with Mimux. The Linux desktop apps need `--desktop` when you run the installer. The wake app is built from source.
 
 ## Security
 
-**A paired device can run commands as you and read your files.** Keep pairing links, codes and QR codes private. Each code works once and expires after 15 minutes. Revoke a lost phone in **Settings → Connections**. See [security and reporting](SECURITY.md).
+**A paired device can run commands as you and read your files.** Keep pairing links, codes and QR codes private. Each code works once and expires after 15 minutes. Revoke a lost phone in **Settings → Connections**. See the [security model](docs/security-model.md), [what Mimux sends off your computer](docs/outbound-traffic.md) and [how to report a problem](SECURITY.md).
 
-## Upgrade or uninstall
+## Start at login, update or uninstall
 
-For a release install, run `mimux update`. It restarts the server, so save work in plain shells first. For a source install, stop Mimux with `mimux down`, rebuild from the updated checkout with `just install cli`, then run `mimux setup` and `mimux up`.
-
-Run `mimux uninstall --dry-run` to preview removal. [`mimux uninstall`](docs/platform-installation.md#uninstalling) removes the service, Mimux's Tailscale mapping and agent registrations. It keeps your data and prints the executable paths for you to delete.
+- `mimux autostart enable` starts Mimux when you log in. `mimux down` and `mimux up` stop and start it.
+- `mimux update` installs the latest release and restarts the server. Plain shells end, so save your work first. For a source build, run `mimux down`, `just install cli`, `mimux setup` and `mimux up` from the updated checkout.
+- `mimux uninstall --dry-run` shows what would be removed. [`mimux uninstall`](docs/platform-installation.md#uninstalling) removes the service, the Tailscale address and the agent hooks. It keeps your data and prints which program files to delete.
 
 ## Contributing and license
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the build and test workflow. Mimux is available under the [MIT License](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md) to build and test Mimux. It is available under the [MIT License](LICENSE).
 
 Claude and Anthropic, OpenAI and Codex, and Ghostty are trademarks of their respective owners. Mimux is independent and unaffiliated with them.
