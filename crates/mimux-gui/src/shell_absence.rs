@@ -43,18 +43,18 @@ pub(crate) const fn shell_absence_notice(
 ) -> Option<&'static str> {
     match (role, desktop) {
         (WindowRole::Quake, DesktopShell::Gnome) => Some(
-            "Mimux Shell is not running, so the quake does not dock, slide, or hide, and waiting \
-             agents reach no top bar or notifications. Install and enable the GNOME Shell \
-             extension as the quake's guide says.",
+            "This window docks to the screen edge once Mimux Shell, the GNOME extension, is on. \
+             Log out and back in after installing it, then run `gnome-extensions enable \
+             mimux-shell@mimux.github.io`.",
         ),
         (WindowRole::Quake, DesktopShell::Other) => Some(
-            "Docking and desktop alerts need GNOME's Mimux Shell, so here the quake is an \
-             ordinary window and waiting agents show only in its tab row. Bind a key to \
-             `mimux-gui quake` to summon it.",
+            "Docking needs GNOME. Here the quake is a normal window; bind a key to `mimux-gui \
+             quake` to bring it up.",
         ),
         (WindowRole::Ask, DesktopShell::Gnome) => Some(
-            "Mimux Shell is not running, so a keybinding may not bring this window forward. \
-             Install and enable the GNOME Shell extension as the quake's guide says.",
+            "A keybinding brings this window forward once Mimux Shell, the GNOME extension, is \
+             on. Log out and back in after installing it, then run `gnome-extensions enable \
+             mimux-shell@mimux.github.io`.",
         ),
         (WindowRole::Ask, DesktopShell::Other) | (WindowRole::Main, _) => None,
     }

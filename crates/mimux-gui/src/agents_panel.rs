@@ -177,7 +177,8 @@ impl AgentsPanel {
         let working = Zone::new(ZoneMark::WorkingDot, "agents-zone-working");
         let closed = ClosedZone::new(&handler);
         let empty = gtk4::Label::builder()
-            .label("No agents are running")
+            .label("No agents yet. Run `mimux agents install` once, then start Claude Code or Codex in a tab.")
+            .wrap(true)
             .xalign(0.0)
             .visible(false)
             .css_classes(["agents-empty"])

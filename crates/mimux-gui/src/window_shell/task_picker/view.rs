@@ -183,6 +183,8 @@ pub struct TaskPickerInput {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskPickerCommandLine {
+    /// No task is marked or highlighted for Enter to run.
+    Taskless,
     /// What Enter runs, as typed into the shell.
     Ready(String),
     /// What the New task row's Enter runs once pwf adds its task, as typed into the shell, with
@@ -240,9 +242,13 @@ impl TaskPicker {
         let command_line = if new_task_highlighted {
             self.new_task_command_line(context)
         } else {
-            match self.session(self.dispatched_ids(&entries, highlighted)) {
-                Ok(session) => TaskPickerCommandLine::Ready(session.shell_line()),
-                Err(reason) => TaskPickerCommandLine::Blocked(reason),
+            match self.dispatched_ids(&entries, highlighted) {
+                ids if ids.is_empty() => TaskPickerCommandLine::Taskless,
+                ids => self
+                    .session(ids)
+                    .map_or_else(TaskPickerCommandLine::Blocked, |session| {
+                        TaskPickerCommandLine::Ready(session.shell_line())
+                    }),
             }
         };
         TaskPickerView {
@@ -306,7 +312,9 @@ impl TaskPicker {
         match &self.listing {
             None if self.fetching.is_some() => "Reading pwf's tasks…".to_owned(),
             None => "No tasks to show.".to_owned(),
-            Some(_) => "pwf lists no active tasks.".to_owned(),
+            Some(_) => {
+                "No tasks yet. Type a title to add one to pwf, Mimux's task list.".to_owned()
+            }
         }
     }
 

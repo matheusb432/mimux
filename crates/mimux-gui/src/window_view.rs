@@ -161,9 +161,26 @@ pub(crate) struct TopBarView {
     pub(crate) tab_move_failure: Option<TabMoveFailure>,
 }
 
+/// What a window says over its terminal; empty for nothing.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct FrameNotice {
+    pub(crate) text: String,
+    /// It names a failure, rather than only something worth knowing.
+    pub(crate) failure: bool,
+}
+
+impl FrameNotice {
+    fn from_status(status: &DesktopStatus) -> Self {
+        Self {
+            text: status.message.clone(),
+            failure: !status.message.is_empty(),
+        }
+    }
+}
+
 /// What the quake's notice and needs-you strip draw.
 pub(crate) struct BottomTabsView {
-    pub(crate) status_message: String,
+    pub(crate) notice: FrameNotice,
     /// Absent while nothing needs the owner, or when the window offers no inbox.
     pub(crate) inbox_strip: Option<InboxStripView>,
 }
@@ -174,7 +191,7 @@ pub(crate) struct ConversationView {
     pub(crate) label: String,
     /// What the window waits on, such as the conversation's start; empty otherwise.
     pub(crate) activity: String,
-    pub(crate) status_message: String,
+    pub(crate) notice: FrameNotice,
     pub(crate) has_conversation: bool,
 }
 
@@ -270,12 +287,12 @@ impl WindowView {
 }
 
 impl FrameView {
-    /// Adds `notice` after the status message of a frame that shows one, as the quake's and the
-    /// Ask window's do, so neither hides the other.
+    /// Adds `notice`, which names no failure, after the status message of a frame that shows one,
+    /// as the quake's and the Ask window's do, so neither hides the other.
     pub(crate) fn add_notice(&mut self, notice: &str) {
         let message = match self {
-            Self::BottomTabs(view) => &mut view.status_message,
-            Self::ConversationHeader(view) => &mut view.status_message,
+            Self::BottomTabs(view) => &mut view.notice.text,
+            Self::ConversationHeader(view) => &mut view.notice.text,
             Self::TopBar(_) => return,
         };
         if !message.is_empty() {
@@ -291,7 +308,7 @@ impl FrameView {
                 tab_move_failure: shell.tab_move_failure().cloned(),
             }),
             WindowLayout::BottomTabs => Self::BottomTabs(BottomTabsView {
-                status_message: shell.status().message.clone(),
+                notice: FrameNotice::from_status(shell.status()),
                 inbox_strip: shell.agents_inbox_strip(),
             }),
             WindowLayout::ConversationHeader => {
@@ -302,7 +319,7 @@ impl FrameView {
                         .and_then(|id| tabs.session(id))
                         .map_or_else(String::new, |tab| tab.title().to_owned()),
                     activity: shell.status().activity.clone(),
-                    status_message: shell.status().message.clone(),
+                    notice: FrameNotice::from_status(shell.status()),
                     has_conversation: !tabs.sessions().is_empty(),
                 })
             }
@@ -359,27 +376,30 @@ mod tests {
     }
 
     #[test]
-    fn an_added_notice_follows_the_status_message_and_stands_alone_without_one() {
+    fn an_added_notice_follows_a_failure_and_alone_names_none() {
         let quake = |status_message: &str| {
             FrameView::BottomTabs(BottomTabsView {
-                status_message: status_message.to_owned(),
+                notice: FrameNotice::from_status(&DesktopStatus {
+                    message: status_message.to_owned(),
+                    ..DesktopStatus::default()
+                }),
                 inbox_strip: None,
             })
         };
-        let message = |frame: &FrameView| match frame {
-            FrameView::BottomTabs(view) => Some(view.status_message.clone()),
+        let notice = |frame: &FrameView| match frame {
+            FrameView::BottomTabs(view) => Some((view.notice.text.clone(), view.notice.failure)),
             FrameView::TopBar(_) | FrameView::ConversationHeader(_) => None,
         };
 
         let mut alone = quake("");
         alone.add_notice("No extension");
-        assert_eq!(message(&alone).as_deref(), Some("No extension"));
+        assert_eq!(notice(&alone), Some(("No extension".to_owned(), false)));
 
         let mut after = quake("Server lost");
         after.add_notice("No extension");
         assert_eq!(
-            message(&after).as_deref(),
-            Some("Server lost\n\nNo extension")
+            notice(&after),
+            Some(("Server lost\n\nNo extension".to_owned(), true))
         );
     }
 }

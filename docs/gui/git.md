@@ -7,7 +7,7 @@ To have `gtl diff` add its tab without raising the window, set `focus_window_on_
 
 ## Projects
 
-The Projects page lists your projects with their branch and changes, favorites first. In **Changes**, `↑` counts commits to push, `!` changed files, and `?` untracked files.
+The Projects page lists the projects [registered with `gtl project add`](../git/projects.md), with their branch and changes, favorites first. In **Changes**, `↑` counts commits to push, `!` changed files, and `?` untracked files.
 Click a heading to sort, and again to reverse the order. You can filter to active, paused, or all projects.
 
 Click a project to open its diff: your files against the branch's upstream, or against the comparison branch when there is no upstream.

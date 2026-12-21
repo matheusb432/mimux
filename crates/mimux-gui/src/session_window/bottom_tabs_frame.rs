@@ -104,7 +104,7 @@ impl BottomTabsFrame {
         self.tab_row
             .show_shelves(&view.host_shelves, &view.host_monograms);
         self.tab_row.show_upload(view.upload_status.as_ref());
-        self.notice.show(&frame.status_message);
+        self.notice.show(&frame.notice);
         if let Some(strip) = &self.inbox_strip {
             strip.show(frame.inbox_strip.as_ref());
         }

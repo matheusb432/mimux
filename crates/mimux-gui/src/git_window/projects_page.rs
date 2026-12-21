@@ -661,15 +661,16 @@ impl ProjectsPage {
         } else {
             let (title, message) = match state.filter {
                 ProjectStatusFilter::Active => (
-                    "No active projects",
-                    "Add projects with gtl, or choose Paused to find paused ones.",
+                    "No active Git projects",
+                    "Register one with `gtl project add`; see `gtl project add --help`. Paused projects are under Paused.",
                 ),
                 ProjectStatusFilter::Paused => {
                     ("No paused projects", "Paused projects appear here.")
                 }
-                ProjectStatusFilter::All => {
-                    ("No managed projects", "Projects gtl manages appear here.")
-                }
+                ProjectStatusFilter::All => (
+                    "No Git projects yet",
+                    "Register one with `gtl project add`; see `gtl project add --help`.",
+                ),
             };
             self.empty.set_title(title);
             self.empty.set_description(Some(message));

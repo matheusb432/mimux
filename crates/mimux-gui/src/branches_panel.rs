@@ -118,6 +118,8 @@ impl BranchesPanel {
         notice.set_wrap(true);
         notice.set_visible(false);
         let placeholder = text_label("branches-placeholder");
+        placeholder.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+        placeholder.set_wrap(true);
         let cards = vertical_box(0, "branch-cards");
         let up_to_date_heading = text_label("branches-section-heading");
         let up_to_date_chips = HintWrap::new(UP_TO_DATE_SPACING_PX, UP_TO_DATE_SPACING_PX);
@@ -171,7 +173,9 @@ impl BranchesPanel {
         let placeholder = if !view.loaded {
             Some("Waiting for the git module…")
         } else if view.rows.is_empty() {
-            Some("No project is checked out on this computer")
+            Some(
+                "No Git projects yet. Register one with `gtl project add`; see `gtl project add --help`.",
+            )
         } else {
             None
         };

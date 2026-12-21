@@ -1,7 +1,7 @@
 # Branches panel
 
 The Branches panel answers one question for every Git project checked out on this computer: does anything need a commit, a push, or a pull?
-Click **Branches** at the right of the header or press Ctrl+Shift+I to show or hide it. It covers all your projects, whatever profile you use, and exists only in the session window. Opening it fetches from GitHub, so the counts are current.
+Click **Branches** at the right of the header or press Ctrl+Shift+I to show or hide it. It covers the projects [registered with `gtl project add`](../git/projects.md), whatever profile you use, and exists only in the session window. Opening it fetches from GitHub, so the counts are current.
 
 ## Reading the panel
 

@@ -163,3 +163,23 @@ fn a_failed_fetch_says_why_and_keeps_the_previous_tasks() {
         "an earlier fetch's late answer does nothing"
     );
 }
+
+#[test]
+fn an_empty_listing_says_how_to_add_a_task_and_only_enter_says_there_is_none() {
+    let mut fixture = Fixture::new();
+    let fetch = fixture.open();
+    fixture.fetched(fetch, Ok(TrackedTaskListing::default()), Ok(options()));
+    let view = fixture.view();
+    assert_eq!(
+        view.empty.as_deref(),
+        Some("No tasks yet. Type a title to add one to pwf, Mimux's task list.")
+    );
+    assert_eq!(view.command_line, TaskPickerCommandLine::Taskless);
+    assert_eq!(view.notice, None);
+
+    fixture.run(TaskPickerCommand::Dispatch(TaskPickerTab::New));
+    assert_eq!(
+        fixture.view().notice,
+        Some(Notice::Failure("No task to start.".to_owned()))
+    );
+}

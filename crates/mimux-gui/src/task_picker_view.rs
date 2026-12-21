@@ -440,10 +440,15 @@ impl TaskPickerOverlay {
 
     fn show_command_line(&self, command_line: &TaskPickerCommandLine) {
         let (tooltip, blocked) = match command_line {
+            TaskPickerCommandLine::Taskless => {
+                self.command_line.set_use_markup(false);
+                self.command_line.set_label("");
+                (None, false)
+            }
             TaskPickerCommandLine::Ready(line) => {
                 self.command_line.set_use_markup(false);
                 self.command_line.set_label(line);
-                ("What Enter types into the shell", false)
+                (Some("What Enter types into the shell"), false)
             }
             TaskPickerCommandLine::ReadyOnceAdded {
                 before,
@@ -454,18 +459,20 @@ impl TaskPickerOverlay {
                 self.command_line
                     .set_label(&new_task::command_markup(before, placeholder, after));
                 (
-                    "What Enter types into the shell once pwf adds the task, in place of its ID",
+                    Some(
+                        "What Enter types into the shell once pwf adds the task, in place of its ID",
+                    ),
                     false,
                 )
             }
             TaskPickerCommandLine::Blocked(reason) => {
                 self.command_line.set_use_markup(false);
                 self.command_line.set_label(reason);
-                ("Why Enter runs nothing", true)
+                (Some("Why Enter runs nothing"), true)
             }
         };
         set_class(&self.command_line, "blocked", blocked);
-        self.command_line.set_tooltip_text(Some(tooltip));
+        self.command_line.set_tooltip_text(tooltip);
     }
 }
 

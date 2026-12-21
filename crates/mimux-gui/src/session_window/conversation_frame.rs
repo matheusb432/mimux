@@ -78,7 +78,7 @@ impl ConversationFrame {
     /// it showed ended, unless the window is closing.
     pub(super) fn show(&self, view: &WindowView, frame: &ConversationView) {
         self.header.show(&frame.label, &frame.activity);
-        self.notice.show(&frame.status_message);
+        self.notice.show(&frame.notice);
         if self.had_conversation.replace(frame.has_conversation)
             && !frame.has_conversation
             && !view.closing

@@ -1,6 +1,6 @@
 # Task picker
 
-The task picker starts a Claude Code or Codex agent on one or more of your [pwf tasks](../tasks/tasks.md). Press Ctrl+Shift+O or Ctrl+Shift+E in the session window to open or close it.
+The task picker starts a Claude Code or Codex agent on one or more of your [pwf tasks](../tasks/tasks.md). Press Ctrl+Shift+O or Ctrl+Shift+E in the session window to open or close it, or choose **Start an agent on a task…** in the [palette](palette.md).
 
 1. Type part of a task's ID or title. `nova266`, `NOVA-0266`, and `nova-266` all find NOVA-0266. The current project's tasks come first.
 2. Read the highlighted task beside the list. Up, Down, Page Up, and Page Down move the highlight.

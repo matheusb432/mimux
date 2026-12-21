@@ -1201,9 +1201,13 @@ button.inbox-answer.primary .keycap {
   padding: 7px 12px;
   border-radius: 9px;
   font-size: 0.93em;
-  color: #ffb3b3;
+  color: @mimux_text;
   background-color: @mimux_card;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.quake-notice-card.failure {
+  color: #ffb3b3;
 }
 
 /* The header's connection notice, with the lost-server panel's amber dot while the server is lost;

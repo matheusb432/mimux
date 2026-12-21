@@ -148,7 +148,7 @@ gdbus call --session --dest org.gnome.Shell --object-path /io/github/mimux/Shell
 
 ## Without Mimux Shell
 
-On other desktops, and on GNOME without the extension, the quake is an ordinary window. It does not dock, slide, or hide by itself, and waiting agents show in its counter but not in a top bar or notification. A notice says so once per launch on GNOME.
+On other desktops, and on GNOME without the extension, the quake is an ordinary window. It does not dock, slide, or hide by itself, and waiting agents show in its counter but not in a top bar or notification. A notice says so once per launch.
 Use your compositor's window rules to place it, matching its [application ID](launch.md#log-files-and-saved-state).
 
 ### Keybindings on other desktops
