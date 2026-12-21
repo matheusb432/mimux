@@ -44,11 +44,34 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Try Mimux with sample projects; Ctrl-C deletes everything.
+    ///
+    /// The demo runs on loopback, apart from the installed Mimux. `--port` chooses its port, which
+    /// defaults to the demo's own rather than `MIMUX_PORT` or the config.
+    Demo,
+    /// Choose how terminals run on first setup, name this machine and register the stopped service.
+    Setup(SetupArgs),
+    /// Start the registered Mimux user service.
+    Up,
+    /// Prepare Mimux, start it when needed, and open Connections.
+    Connect(ConnectArgs),
+    /// Print a 15-minute pairing code, link, and QR for another device.
+    Pair(PairArgs),
+    /// Report local mimux-server health.
+    Status(StatusArgs),
+    /// Check this machine's Mimux setup and say how to fix each step that fails.
+    Doctor(crate::doctor::Arguments),
+    /// Stop the registered Mimux user service.
+    Down,
+    /// Replace this release installation and restart its service.
+    #[cfg(any(target_os = "linux", windows))]
+    Update(crate::update::Arguments),
     /// Report, stream, and answer Claude Code and Codex agents.
     Agents(crate::agents::Arguments),
     /// List the local apps this computer's configuration names.
     Apps(crate::apps::Arguments),
     /// Serve the hooks of the Ask window's Claude Code conversations.
+    #[command(hide = true)]
     Ask(crate::ask::Arguments),
     /// Open the settings picker that drives mimux-gui.
     #[cfg(target_os = "linux")]
@@ -62,14 +85,6 @@ pub enum Command {
     /// Record and report this machine's tmux, session, mimux, and system resource usage, and read
     /// what paired browsers reported about their connections.
     Monitor(crate::monitor::Arguments),
-    /// Prepare Mimux, start it when needed, and open Connections.
-    Connect(ConnectArgs),
-    /// Try a disposable Mimux with sample data on loopback, apart from the installed one, until
-    /// Ctrl-C deletes it. `--port` chooses its port, which defaults to the demo's own rather than
-    /// `MIMUX_PORT` or the config.
-    Demo,
-    /// Print a 15-minute pairing code, link, and QR for another device.
-    Pair(PairArgs),
     /// Pair, list, or revoke device credentials.
     Devices(DeviceArgs),
     /// Manage projects and their terminal sessions.
@@ -91,19 +106,6 @@ pub enum Command {
     Forward(crate::forward::Arguments),
     #[command(about = "Export or import portable Mimux data for cross-machine handoff.")]
     Data(DataArgs),
-    /// Choose how terminals run on first setup, name this machine and register the stopped service.
-    Setup(SetupArgs),
-    /// Replace this release installation and restart its service.
-    #[cfg(any(target_os = "linux", windows))]
-    Update(crate::update::Arguments),
-    /// Start the registered Mimux user service.
-    Up,
-    /// Stop the registered Mimux user service.
-    Down,
-    /// Report local mimux-server health.
-    Status(StatusArgs),
-    /// Check this machine's Mimux setup and say how to fix each step that fails.
-    Doctor(crate::doctor::Arguments),
     /// Manage whether Mimux starts when the user logs in.
     Autostart(AutostartArgs),
     /// Manage the node-local Tailscale Serve mapping.

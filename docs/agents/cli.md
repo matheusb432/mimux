@@ -68,6 +68,7 @@ Its request scheduler keeps remote effects outside input and rendering, coalesce
 Quitting cancels reads and waits for an active mutation; completions preserve newer drafts and cannot reopen a dismissed editor.
 Connection management, portable-data, and build delivery commands delegate to the sibling `mimux-server` executable; `pair --passcode-stdin` writes the passcode [its reader](../../crates/mimux-cli/src/connections/passcode.rs) took from standard input to the delegated command's standard input. Device pairing exchanges call the RPC on the loopback listener with this computer's credential, and `devices passcode` calls it over the local socket.
 Commands that another host's server runs over SSH with machine-made input, `forward`, `agents answer`, `agents watch`, `terminal activity watch`, and `terminal relay`, stay out of help and keep their syntax, since hosts of different versions run each other's.
+`ask` stays out of help too, since the Ask window's hooks are what runs it.
 The terminal session verbs take `--host` for a configured host, which the server reaches through that host's own Mimux or, for `list` and `check`, answers from its latest listing.
 
 ## Configuration and lifecycle
