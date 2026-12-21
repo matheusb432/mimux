@@ -4,7 +4,7 @@
 //! mouse or selects text, the wheel reports, moves cursor keys, or scrolls the viewport, a
 //! horizontal scroll reports to a program that tracks the mouse, and key bindings write, copy,
 //! select, scroll, or reset. A paste reaches the program as text even when it enabled Kitty
-//! paste events (mode 5522), for the reasons `docs/gui/input.md` gives.
+//! paste events (mode 5522), for the reasons `docs/agents/gui.md` gives.
 //!
 //! [`InputSettings`] carries the configured `copy-on-select`, `click-repeat-interval`,
 //! `mouse-scroll-multiplier`, `clipboard-paste-protection`, and `mouse-shift-capture`. Ghostty's

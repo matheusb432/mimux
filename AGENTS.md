@@ -51,7 +51,7 @@ Read the instructions in the crate you're changing and the guide for the behavio
 - [Files](docs/agents/files.md): browsing, search, previews, and uploads.
 - [Apps](docs/agents/apps.md): configured local apps, their sockets, and how mimux fronts them.
 - [Terminal](docs/agents/terminal.md): sessions, streams, tabs, panes, activity, quick-read, agents, and browser terminal controls, indexed by area.
-- [GUI](docs/gui.md) covers the native terminal by feature. See [GUI checks](docs/agents/gui-checks.md) for integration tests, scenes and the renderer oracle.
+- [GUI](docs/gui.md) covers the native terminal by feature, and [native terminal work](docs/agents/gui.md) its source owners and implementation contracts. See [GUI checks](docs/agents/gui-checks.md) for integration tests, scenes and the renderer oracle.
 - [Architecture](docs/agents/architecture.md): which crate and module owns each responsibility, and the native terminal's boundaries.
 - [CLI](docs/agents/cli.md): installed commands, service lifecycle, health, and private access.
 - [MCP](docs/agents/mcp.md): the `mimux mcp` server coding agents use, its tools, output, and registration.
@@ -59,9 +59,11 @@ Read the instructions in the crate you're changing and the guide for the behavio
 - [Git](docs/agents/git/README.md): gtl's CLI and terminal UI, the git module mimux-server hosts, its database, and diff rendering.
 - [Tasks](docs/agents/tasks/README.md): pwf's CLI, terminal UI, Neovim plugin and MCP server, the tasks module mimux-server hosts, its database, and its replication.
 - [Client](docs/agents/client.md): workspace navigation and shared UI contracts.
+- [Connections](docs/agents/connections.md): pairing credentials, WebTransport, moving between computers, SSH hosts, and waking them.
 - [Desktop pet](docs/agents/pet.md): Mimo's recipes, server link, and directories.
 - [Android](docs/agents/android.md): the Android app's crate, its screens and languages, its Gradle packaging and release key, and the `just android` recipes.
 - [GNOME Shell](docs/agents/gnome-shell.md): Mimux Shell, the extension that docks the quake, its contract with mimux-gui, and its checks.
+- [Installation checks](docs/agents/installation-checks.md): release rehearsal and the smoke tests for each platform.
 - [Verification](docs/agents/verification.md): test targets, hermetic server and browser checks, native platform isolation, and benchmarks.
 - [Vendored forks](docs/agents/vendored-forks.md): the patched upstream crates under `vendor/`, their bases, and their patches.
 

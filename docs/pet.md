@@ -1,200 +1,82 @@
-# mimux-pet
+# Mimo, the desktop pet
 
-`mimux-pet` runs Mimo, a pixel-art desktop pet that reacts to Claude Code and Codex sessions, with a usage widget beside him.
-It runs on Linux under X11 or XWayland and draws in Maple Mono; without Maple Mono, text falls back to a built-in bitmap font.
-It installs with Mimux into `~/.local/bin/mimux-pet`, as [installing Mimux](platform-installation.md#installing) describes; `just pet update` installs it alone and restarts a running Mimo on the new build.
+Mimo is a small pixel-art robot who lives on your Linux desktop and shows what your Claude Code and Codex agents are doing. A widget beside him shows how much of your plan is used.
+You notice an agent waiting for you, or one that has finished, without looking at a terminal.
 
-## Launch
+He needs X11 or XWayland, and Mimux's [agent hooks](README.md#connect-claude-code-or-codex) to know what your agents do. He is installed with Mimux's [desktop programs](platform-installation.md#installing).
+
+## Start him
 
 ```sh
-mimux-pet
-mimux-pet show
-mimux-pet hide
-mimux-pet settings
-mimux-pet restart
+mimux-pet            # show Mimo, starting him if needed
+mimux-pet hide       # hide him until the next show
+mimux-pet settings   # open his settings in mimux-gui
+mimux-pet restart    # restart him, such as after an update
 ```
 
-`mimux-pet` and `mimux-pet show` show Mimo, starting the pet when none runs.
-A new launch waits for his first frame to reach the X server and reports startup failures instead of silently succeeding.
-If all monitors are asleep, Mimo waits for one to wake before opening his windows. The launch succeeds and reports that he is waiting, as do mimux-gui’s Pet settings.
-Launching again remaps, raises, and repaints the existing pet; saved positions are fitted within a connected monitor.
-`mimux-pet hide` hides him until the next `show`.
+To have him at login, add `mimux-pet show` to your desktop's startup applications.
+If every monitor is asleep, he appears when one wakes.
 
-Mimo starts as a violet radio bot with a glowing antenna and cyan eyes. His pixel art has a dark outline around him, his props, his marks and his badge so they stand out against light and dark windows.
-Facing left or right, his eyes slide toward that side and his far arm tucks behind him; he types on a laptop he sets down beside him.
-Everything he draws stands on one grid of art pixels.
+## What he is telling you
 
-Mimo animates at ten poses per second, holding each until the next. Each action is a script of poses timed in tenths of a second.
-Acts crouch before they move, hold their strongest pose, then squash and settle: he hops from place to place, leaps when a prompt arrives, and spins in the air when he cheers.
-Standing idle he holds still between blinks, glances, and the occasional hop or fidget; asleep he changes only every two seconds, as he breathes and dreams.
-While he holds a pose in place the pet draws nothing, and a new pose redraws only the rectangle that changed, so other windows do not wait on the X server behind him.
-During a throw or drop, Mimo's window moves 60 times per second, with one X server update per move.
+| Mimo | Meaning |
+| -- | -- |
+| A question mark | An agent waits for your answer |
+| Dots over his head | An agent is thinking |
+| Works at his computer, with notes rising | Agents are working, including subagents |
+| Cheers, then wears a green number | That many sessions finished since you last looked |
+| Holds an hourglass | An idle Claude Code session is about to lose its prompt cache, the saved context that makes its next turn cheaper. He warns in the last ten minutes, for sessions with more than 120,000 tokens cached for an hour |
+| Trails an unplugged cord | He cannot reach the Mimux server |
+| Stands idle, or sleeps | Nothing to report |
 
-`mimux-pet restart` restarts the running pet on the installed build.
-It stops him the way a signal does, then starts the new build with his own command line and environment, so his frame size, visibility, and desktop session carry over, even from another terminal or over SSH.
-It does nothing while no pet runs.
-A new build that cannot show him yet does not fail the restart: while no monitor is on it says he will appear when one wakes, and once no graphical session serves his display it says he will start at the next login, where an autostart entry runs `mimux-pet show`.
-
-## Menus
-
-His menus have a warm dark background and raised keys that press down when clicked.
-
-Right-click Mimo or the usage widget for the same compact menu.
-A strip along its top says how many sessions are asking and how many Mimo counted done, or that none are waiting, and each tracked account's usage as `93% wk | 41% 5h`, each percentage pink from 90%, or why it has none; a 5-hour window the service has not reported reads `–`.
-While Mimo tracks several accounts each line is named, and the columns line up.
-While any session waits on you, its rows come next, the same rows as [his card](#sessions-waiting-on-you), and choosing one opens that session in mimux-gui.
-Below them come **Open Mimux**, **Settings…**, **Hide both**, the **Desktop pet** and **Usage widget** switches, each saying whether its window is shown or hidden, and **Quit Mimo**.
-
-**Hide both** hides the pet and usage widget together. Restore them through mimux-gui’s Pet settings; `mimux-pet show` restores Mimo.
-While only one is visible, **Hide both** hides that window too.
-The switches show or hide each window independently: turn off **Desktop pet** to keep only usage on screen.
-The widget keeps refreshing and can still be dragged or clicked to open mimux-gui.
-Either window's menu can bring the other back.
-
-Hover or use Up/Down and Enter to choose a row; Escape closes the menu, and closing it hands the keyboard back to the window that had it.
-Clicking anywhere outside the menu or focusing another window closes it without acting on what was clicked.
-Under GNOME on Wayland, a click on the bare desktop background reaches no X window and leaves the menu open, and the menu sees keys only when Mutter routes XWayland grabs to it (`xwayland-allow-grabs` with `MimoDesk` in `xwayland-grab-access-rules` under `org.gnome.mutter.wayland`).
-
-## Settings in mimux-gui
-
-**Settings…** and `mimux-pet settings` open mimux-gui’s Settings tab.
-Under **Pet > Pet look**, choose **Violet radio bot**, **Mint sprout** or **Coral owl**. The choice takes effect immediately and is saved in `desk-look.json`.
-The Pet section also lets you change Mimo’s visibility and size, pick his floor and walking range, and bring him back to the main screen.
-The same section controls the usage widget’s visibility, look, size, 5-hour window, placement, and reset to its corner.
-Left and Right adjust a choice; Enter applies an action such as picking a floor.
-Changes apply to the running pet at once and persist across restarts.
-The picker follows changes from the pet’s menus and reports when Mimo is not running.
-
-Account visibility and mimux-gui’s sidebar choices live in the picker’s **Usage** section, which saves them whether or not Mimo runs.
-Accounts and remote hosts are configured in Mimux’s `config.toml`.
-Mimo has no separate settings window or tray icon.
-
-The picker sends pet controls through `$XDG_RUNTIME_DIR/mimux-pet/desk.sock` and reads the current settings from `desk-settings.json` beside it.
-
-## Usage widget
-
-The usage widget is a flat, slightly see-through panel of Mimo's face with soft corners and a thin border.
-It shows the weekly usage percentage of each tracked account and turns the meter or percentage pink once the percentage reads 90% or more.
-Click the widget to open mimux-gui, using the same session priority as a click on Mimo.
-
-**Block** shows each account's name and bold weekly percentage. **Card**, the default, shows each account's name, a ten-cell weekly meter, the bold percentage, and the time until reset.
-Turn on **5-hour window** to show the 5-hour window beside each week: Block adds its percentage after the weekly one, and Card gives it a row of its own under the week with a thinner meter and its reset, every column aligned.
-A 5-hour window the service has not reported reads as such instead of a percentage.
-The choice is off by default and survives restarts.
-Unavailable usage stays labeled as unavailable in both looks.
-While Mimo tracks several accounts, both looks stack one per account, each named in place of the week label, with the percentages aligned.
-Saved Line and Badge looks open as Block, and Ribbon as Card.
-
-**Sits → At Mimo's feet** attaches either look to Mimo as he walks, moves, or flies.
-The tag sits below his feet when there is room, beside them at the screen's bottom edge, and above him if neither side fits.
-Dragging the tag detaches it.
-Choosing **Where I drop it** or hiding the pet restores the tag's saved free position; showing the pet attaches it again.
-**Put it back in the corner** detaches it and restores its default free position in the primary monitor's bottom-right corner.
-Look and attachment preferences survive restarts.
-
-The widget is a separate window that fits its style and text.
-By default it starts beneath Mimo, or above him when there is no room below.
-Its saved position uses desktop coordinates; older saved offsets are converted once when Mimo starts.
-
-The usage widget has a **Size** of its own: **−** and **+** step it from 50 to 300 percent in steps of 10, apart from Mimo's.
-A widget saved before it had its own size starts at the size it drew at beside Mimo.
-The widget's size, visibility, and free position survive restarts.
-Hiding Mimo keeps the usage widget visible.
-
-Each tracked account has a choice in the Usage section of [mimux-gui's settings picker](gui/configuration.md#settings-picker), including when only one is tracked.
-It offers these choices and saves them whether or not Mimo runs; a running Mimo takes them up within about a second.
-These choices also control the native terminal’s Agents usage line and details, which an open sidebar redraws as soon as either saves them, and the usage strip of browsers connected to the server on the same machine, which follows them within a few seconds:
-
-- **Show** keeps its row visible, with a compact `—` after its usage expires.
-- **Hide** removes its row.
-- **Only when current** shows its row only while the server has a current usage sample.
-
-These choices survive restarts, and an account missing from the server's usage keeps its choice for when it returns. You can hide every account; while no account is eligible, the widget disappears and returns when one becomes eligible. Its **On screen** switch keeps your requested visibility, and mimux-gui’s settings remain available to restore it.
-A widget that shows one of several accounts still names it.
-
-## Size
-
-Mimo's **Size** scales him and the menus immediately to **50**, **67**, **100**, **150**, **200**, or **300** percent; try 200 on a 4K display.
-Every size keeps Mimo's art pixels whole, so the step below 100 is 67 rather than 75.
-Below 100, only Mimo shrinks; the menus keep their 100 size so their text stays readable.
-His size survives restarts in `desk-scale.json`, and a saved 400% size migrates to 300%.
+He follows agents on this computer and on the [other computers](several-computers.md#open-terminals-on-other-computers) Mimux watches.
 
 ## Sessions waiting on you
 
-A session waits on you while its Claude Code asks a question, asks permission, or asks for input.
-Mimo opens the session with `mimux-gui --port <port> open -- <session>`, using the port of the server he follows. For remote sessions he adds `--host <host>` before `--`. The session opens in [mimux-gui](gui.md), starting its main window if needed, or in the [quake window](gui/quake.md#needs-you-inbox) if the session belongs to no project.
+Click Mimo to open the session that needs you in [mimux-gui](gui.md). He picks the one that has waited longest, then a finished one, then one whose cache is running out. With none of those, he opens mimux-gui itself. Clicking a finished session takes it off his count.
 
-Rest the pointer on Mimo for about 0.6 seconds while any session waits, and a card opens beside him in his menu's material.
-It says how many sessions wait on you and lists each, the one waiting longest first: its session name, the project that owns it, and `on <host>` for another host's session.
-A session outside every project shows only its name, and the card never shows what the session asks.
-The card takes neither the pointer nor the keyboard from the window you work in.
-It stays while the pointer is over Mimo or the card, and closes about 0.3 seconds after the pointer leaves both, once you click a row, or once nothing waits; click a row to open that session.
-Dragging Mimo or opening his menu closes the card, and it opens again only after the pointer has left him.
+Rest the pointer on him while something waits, and a card lists each waiting session with its project and computer. Click a row to open that one. The card never shows what the agent asks.
 
-A short click opens mimux-gui without picking Mimo up, moving him, or starting a drop animation.
-It opens the longest-waiting session first, then a session counted done, then a session with a cooling cache.
-With none of those, it opens or raises mimux-gui’s main window.
-Holding briefly or moving beyond the drag threshold picks Mimo up; dragging and throwing still work.
+Drag him to move him, or throw him.
 
-A session belongs to the project Mimux's server gives it: the active project whose session name it is, or else the one whose session name it continues with `-` and a number.
-Mimo reads the projects from the server, and again whenever the server reports they changed.
+Right-click Mimo or the widget for a menu with the waiting sessions, your usage, and switches for the pet and the widget. **Hide both** hides the two together. Bring them back from mimux-gui's settings, or run `mimux-pet show` for Mimo alone. **Quit Mimo** stops him.
 
-Mimo looks for `mimux-gui` on his `PATH`, then where `cargo install` puts it, in `$CARGO_HOME/bin` or else `~/.cargo/bin`.
-The launch runs apart from Mimo, writes to `desk.log`, and keeps running after he quits, since it may become mimux-gui's window.
-A click or a key that opens a session gives the launch an X startup notification ID ending in that input's time, which Mimo announces to the window manager and hands mimux-gui as `DESKTOP_STARTUP_ID`, so the desktop lets its window take the focus.
+On GNOME with Wayland, clicking the bare desktop may leave the menu open. Click a window, or right-click Mimo again.
 
-## Session activity
+## Settings in mimux-gui
 
-Mimo follows the Claude Code and Codex agents Mimux's server reports, on this machine and on the hosts it watches, as [mimux-gui's Agents panel](gui/agents.md#agents-panel) does; an agent appears once its session's hooks report to the server, and leaves when its session ends or its pane closes.
-Answer questions and permissions in mimux-gui. Codex reports no prompt cache, so its sessions do not trigger a cache warning.
-While the server is down, Mimo idles and the menu's status strip and the widget say so; he follows the server again as soon as it answers.
+**Settings…** in his menu, or `mimux-pet settings`, opens [mimux-gui's settings](gui/configuration.md#settings-picker). Changes in the **Pet** section apply at once and last across restarts:
 
-### While the server is down
-
-While Mimo cannot reach Mimux's server, he idles trailing a cord from his back to an unplugged plug on the floor.
-Clicking Mimo still opens mimux-gui, whose lost-server controls can restart the service.
-The pet reconnects as soon as the server answers.
-
-When an idle session's hour-long prompt cache holding more than 120k tokens of context is about to go cold, Mimo holds up an hourglass and points at it; while other sessions work he wears it over his act.
-A waiting session outranks the warning, followed by completed sessions; otherwise a click opens a cooling session in mimux-gui.
-Claude Code's status line reports when each session's cache goes cold, so a closed session never warns.
-
-While a session thinks, three dots over Mimo's head fill and empty.
-While its agents work, background agents included, he works at his computer as notes rise from his head, even after the session's own turn has ended, and its cache does not warn.
-
-When a session finishes a turn while Mimo watches, he adds it to a mint-colored badge on a dark background at his upper right. The badge stays visible after the celebration, including while another session is still working.
-A turn you abort adds nothing, and a session whose subagents or background agents still work counts only once the last of them stops.
-A session leaves the count once it takes another prompt, starts another turn, or closes.
-The badge counts to nine, then shows a plus.
-While no session asks, click Mimo to open the counted session in mimux-gui, which removes that session from the badge once its launch starts; agents counted in one Mimux session are one session to open.
-With several sessions counted, each click opens one and leaves the others counted for the next click.
-
-`mimux-pet sessions` opens mimux-gui, which owns the session overview and answers.
-
-## Accounts and boxes
-
-Mimo shows the Claude and Codex accounts Mimux's server reports: the accounts listed under `[[usage.accounts]]` in Mimux's `config.toml`, in their order, then each other home a session's status line reports, as [Claude and Codex usage](gui/agents.md#claude-and-codex-usage) describes.
-Each account has its own visibility choice in mimux-gui’s Usage settings, including Codex.
-A lone account goes unnamed on the widget.
-
-The sessions on other hosts come from the hosts listed under `[remote]` in Mimux's `config.toml`, which the server watches, as [sessions on other hosts](connections.md#sessions-on-other-hosts) describes.
-Another host’s sessions animate him and can warn of cooling caches; opening one forwards its host and session to mimux-gui.
-
-No GNOME extension or desktop setting is installed or changed.
-
-## Usage
-
-The widget and menu show the usage Mimux's server reports for each account: both windows' shares and resets, or why an account has none.
-The server takes it from its sessions' status lines, and fetches the listed accounts' usage itself, as [Claude and Codex usage](gui/agents.md#claude-and-codex-usage) describes; Mimo reads no login and fetches no usage itself.
-A window used past its limit shows as full; missing windows and elapsed reset windows show unavailable values instead of zero or old percentages.
-Usage the server holds for too long without a new sample reads as `—`.
-
-## Files
-
-| Location | Holds |
+| Setting | What it changes |
 | -- | -- |
-| `$XDG_STATE_HOME/mimux-pet` (`~/.local/state/mimux-pet`) | Mimo's size, monitor, position, and walking bounds, the widget's placement, and account display choices |
-| `$XDG_RUNTIME_DIR/mimux-pet` | The single-instance lock, control socket, published settings, and `desk.log` |
+| Pet visible, Pet size, Pet look | Whether he shows, his size from 50 to 300 percent, and one of three looks: violet radio bot, mint sprout, or coral owl. Try 200 on a 4K display |
+| Floor | Stands him at the bottom of the screen, or on a line you pick |
+| Walk | How far he walks: a short range, the whole screen, or a range you pick |
+| Recenter pet | Brings him back to the main screen |
+| Widget visible, Widget size, Widget look | The usage widget, described below |
+| Widget 5h | Adds the 5-hour window beside the weekly one |
+| Widget sits | **Free**, where you drop it, or **At feet**, following Mimo |
+| Reset widget | Returns the widget to the bottom-right corner of the main screen |
 
-Mimo does not start without `XDG_RUNTIME_DIR`, since a shared temporary directory could hold another user's files under that name.
-Diagnostics go to `desk.log`; a launch keeps the previous pet's log as `desk.log.1`.
+## Usage widget
+
+The widget shows the share of the weekly limit each Claude and Codex account has used, turning pink from 90 percent. **Card** adds a meter and the time until reset, and **Block** shows just the name and percentage.
+Click it to open the same session a click on Mimo would, and drag it to move it. Hiding Mimo leaves the widget on screen.
+
+In the settings' **Usage** section, choose for each account:
+
+- **Show**: keep its row, with `—` once the figure is out of date.
+- **Hide**: leave it out.
+- **Only when current**: show it only while the server has a recent figure.
+
+The [Agents sidebar](gui/agents.md#claude-and-codex-usage) and Mimux in the browser on this computer follow the same choice. If you hide every account, the widget disappears until one can show.
+The figures come from the Mimux server. [Claude and Codex usage](gui/agents.md#claude-and-codex-usage) says how it gets them and how to add accounts.
+
+## Troubleshooting
+
+- **He does not start.** The error appears in the terminal, and his log is `$XDG_RUNTIME_DIR/mimux-pet/desk.log`. `desk.log.1` is from the launch before. He needs `XDG_RUNTIME_DIR`, which a normal desktop login sets.
+- **He ignores your agents.** Check that `mimux agents install` ran and that you restarted the agents afterwards.
+- **A click does nothing.** He looks for `mimux-gui` on your `PATH` and then in `~/.cargo/bin`.
+- **The text looks blocky.** Install the Maple Mono font. Without it he uses a simple built-in one.
+
+His position and settings are in `~/.local/state/mimux-pet`. He changes no GNOME settings and has no tray icon.
