@@ -40,7 +40,7 @@ use clap::{Args, Parser, Subcommand};
 #[cfg(target_os = "linux")]
 use crate::paint::Layout;
 
-/// Animates Mimo as a desktop pet that reacts to Claude Code sessions.
+/// Animates Mimo as a desktop pet that reacts to Claude Code and Codex sessions.
 ///
 /// Run without a command to show Mimo.
 #[cfg(target_os = "linux")]

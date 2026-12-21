@@ -32,7 +32,7 @@ use crate::{
 /// that short could leave sessions it started unremembered.
 const CONNECT_DURATION_MAX: Duration = Duration::from_secs(20);
 /// What the Appearance panel says while the server has not answered.
-const APPEARANCE_WAITS: &str = "The appearance needs the Mimux server, which has not answered yet";
+const APPEARANCE_WAITS: &str = "Appearance settings are unavailable until the Mimux server answers";
 
 /// What the quake needs from the composition root to wait for its server.
 pub struct QuakeServerWaitOptions {

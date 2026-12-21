@@ -834,7 +834,7 @@ fn entry_content(path: &AbsoluteFilePath, entry: &FolderEntry, expanded: bool) -
 fn note_content(note: &TreeNote) -> gtk4::Box {
     let text = match note {
         TreeNote::Listing => "Loading…".to_owned(),
-        TreeNote::Empty => "No subfolders or files quick-read shows".to_owned(),
+        TreeNote::Empty => "No subfolders, and no files quick read can show".to_owned(),
         TreeNote::Failed(message) => message.clone(),
         TreeNote::Truncated => "More entries are not shown".to_owned(),
     };

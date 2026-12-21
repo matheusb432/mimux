@@ -15,7 +15,9 @@ use crate::{dev_glass_light::GlassLightPreset, dev_tab_glow::TabGlowPreset};
 #[path = "../../cli_version.rs"]
 mod cli_version;
 
-/// Opens the native Mimux terminal for a local server, or raises the one already open.
+/// Mimux's native Linux terminal. Run it without a command to open the window.
+///
+/// The window connects to the Mimux server on this computer. One that is already open is raised.
 #[derive(Debug, Parser)]
 #[command(name = "mimux-gui", version = cli_version::VERSION.as_str())]
 pub(crate) struct Invocation {
@@ -33,28 +35,35 @@ pub(crate) struct Invocation {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Reports whether the window for the port is running.
+    /// Say whether the window is running
     Status,
-    /// Closes the window for the port and waits until it exits.
+    /// Close the window and wait until it exits
     Stop,
-    /// Shows a session in the window for the port as the Agents panel's Open does: selects its
-    /// tab, reattaches a stopped one, or opens it, adding its project to the profile. Raises the
-    /// running window, or starts one that opens the session once it restored its tabs.
+    /// Open a session in the window
+    ///
+    /// Selects the session's tab, reattaches a stopped one, or opens a new one and adds its
+    /// project to the profile. Starts the window when none is running.
     Open(OpenArguments),
-    /// Opens the next distinct agent tab needing you, as `open` does. Starts with the first
-    /// when no pending tab has focus. Leaves the windows alone when none needs you.
+    /// Go to the next agent waiting for you
+    ///
+    /// Starts with the first when no waiting agent's tab has focus. Does nothing when no agent is
+    /// waiting.
     Pending,
-    /// Opens the Settings tab in the main window.
+    /// Open the Settings tab in the main window
     Settings,
-    /// Opens the quake window for the port, a drop-down terminal with its own sessions that
-    /// Mimux's GNOME Shell extension docks and toggles, or raises the one already open. Without
-    /// the extension it is an ordinary window, which a desktop keybinding can raise.
+    /// Open the drop-down terminal
+    ///
+    /// The quake window has its own sessions, and Mimux Shell, the GNOME extension, docks it to
+    /// the screen edge. Without the extension it is an ordinary window; bind a key to this command
+    /// to bring it up.
     Quake(QuakeArguments),
-    /// Opens the Ask window for the port, which holds a Claude Code conversation for each project
-    /// and a plain one, or raises the one already open.
+    /// Open Claude Code conversations about your projects
+    ///
+    /// The Ask window holds one conversation for each project and one outside every project.
     Ask(AskArguments),
-    /// Opens the git window for the port, which shows the git module's projects and the diffs
-    /// `gtl diff` opens, or raises the one already open.
+    /// Open the Git window: projects and diffs
+    ///
+    /// The diffs that `gtl diff` opens show in it.
     Git(GitArguments),
     /// Development only: draws invented state without a server.
     #[command(flatten)]

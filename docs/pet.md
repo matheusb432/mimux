@@ -54,7 +54,7 @@ On GNOME with Wayland, clicking the bare desktop may leave the menu open. Click 
 | Walk | How far he walks: a short range, the whole screen, or a range you pick |
 | Recenter pet | Brings him back to the main screen |
 | Widget visible, Widget size, Widget look | The usage widget, described below |
-| Widget 5h | Adds the 5-hour window beside the weekly one |
+| Widget 5-hour window | Adds the 5-hour window beside the weekly one |
 | Widget sits | **Free**, where you drop it, or **At feet**, following Mimo |
 | Reset widget | Returns the widget to the bottom-right corner of the main screen |
 
