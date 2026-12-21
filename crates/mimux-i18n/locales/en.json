@@ -51,9 +51,9 @@
     "title": "Settings",
     "system_eyebrow": "system",
     "system": "System",
-    "system_hint": "appearance, autostart, file icons, and project shell lifecycle",
+    "system_hint": "Theme, language, startup, file icons and terminal type",
     "terminal_eyebrow": "terminal",
-    "terminal_hint": "theme and font size",
+    "terminal_hint": "Theme and font size",
     "saved_on_device": "Appearance, language, and browsing preferences stay on this device. Computer settings apply to every device."
   },
   "system_settings": {

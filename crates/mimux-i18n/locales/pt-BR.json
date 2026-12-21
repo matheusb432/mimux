@@ -51,9 +51,9 @@
     "title": "Configurações",
     "system_eyebrow": "sistema",
     "system": "Sistema",
-    "system_hint": "aparência, inicialização automática, ícones de arquivos e ciclo do shell dos projetos",
+    "system_hint": "Tema, idioma, inicialização, ícones de arquivos e tipo de terminal",
     "terminal_eyebrow": "terminal",
-    "terminal_hint": "tema e tamanho da fonte",
+    "terminal_hint": "Tema e tamanho da fonte",
     "saved_on_device": "A aparência, o idioma e as preferências de navegação ficam neste dispositivo. As configurações do computador valem para todos os dispositivos."
   },
   "system_settings": {
