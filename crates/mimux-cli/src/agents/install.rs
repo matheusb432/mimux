@@ -251,6 +251,22 @@ fn installed_programs() -> InstalledPrograms {
     InstalledPrograms::on_path(std::env::var_os("PATH").as_deref())
 }
 
+/// The harnesses set up for this user that `install` would add report hooks to.
+pub(crate) fn unreported_harnesses() -> Vec<&'static str> {
+    let Registrations { claude_code, codex } = registrations();
+    [(&CLAUDE_CODE, claude_code), (&CODEX, codex)]
+        .into_iter()
+        .filter(|(_, home)| {
+            matches!(
+                home,
+                Ok(RegistrationHome::Present { hooks: Ok(hooks), .. })
+                    if !hooks.missing_events.is_empty()
+            )
+        })
+        .map(|(harness, _)| harness.name)
+        .collect()
+}
+
 pub(crate) fn registrations() -> Registrations {
     let home_directory = std::env::home_dir();
     let programs = installed_programs();

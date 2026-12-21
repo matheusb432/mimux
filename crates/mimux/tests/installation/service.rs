@@ -237,6 +237,55 @@ fn connect_starts_a_server_named_as_requested_and_prints_the_name() -> TestResul
 }
 
 #[test]
+fn up_suggests_connecting_until_a_device_is_paired() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
+    let suggests = || -> TestResult<bool> {
+        let output = fixture.run(mimux, &["up"])?;
+        assert!(output.status.success(), "{}", stderr(&output));
+        Ok(String::from_utf8(output.stdout)?.contains("Next: `mimux connect`"))
+    };
+    assert!(fixture.run(mimux, &["setup"])?.status.success());
+
+    assert!(suggests()?, "before the first start");
+    fixture.migrate_database()?;
+    assert!(suggests()?, "without a paired device");
+    fixture.execute_sql(
+        "INSERT INTO paired_device (device_id, credential_hash, label, origin, created_at) \
+         VALUES (lower(hex(randomblob(16))), randomblob(32), 'Phone', 'https://desk.example', 1)",
+    )?;
+    assert!(!suggests()?, "with a paired device");
+    Ok(())
+}
+
+#[test]
+fn setup_suggests_installing_agent_hooks_only_where_agents_would_show() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
+    let setup = || -> TestResult<String> {
+        let output = fixture.run(mimux, &["setup"])?;
+        assert!(output.status.success(), "{}", stderr(&output));
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let command = "mimux agents install";
+
+    assert!(!setup()?.contains(command), "without an agent");
+    fs::create_dir(fixture.home.join(".claude"))?;
+    assert!(setup()?.ends_with("\nTo see Claude Code in Mimux: mimux agents install\n"));
+    fs::create_dir(fixture.home.join(".codex"))?;
+    assert!(setup()?.contains("To see Claude Code and Codex in Mimux: "));
+
+    fixture.migrate_database()?;
+    fixture.set_terminal_shell_lifecycle("shell")?;
+    assert!(!setup()?.contains(command), "plain shells report no agents");
+    fixture.set_terminal_shell_lifecycle("tmux")?;
+    assert!(setup()?.contains(command));
+    assert!(fixture.run(mimux, &["agents", "install"])?.status.success());
+    assert!(!setup()?.contains(command), "once installed");
+    Ok(())
+}
+
+#[test]
 fn setup_needs_a_name_while_other_machines_are_listed() -> TestResult {
     let fixture = Fixture::new()?;
     fs::create_dir_all(fixture.config.parent().ok_or("config has no parent")?)?;

@@ -110,10 +110,55 @@ pub async fn setup(
         "disabled"
     };
 
+    // Agents report from the panes of a multiplexer, so plain shells show none.
+    let unreported = if settings.multiplexer.is_some() {
+        crate::agents::install::unreported_harnesses()
+    } else {
+        Vec::new()
+    };
+    let agents_step = if unreported.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nTo see {} in Mimux: mimux agents install",
+            unreported.join(" and ")
+        )
+    };
+
     Ok(Outcome::success(format!(
-        "Mimux setup complete.\nConfiguration: {}\n{machine_name}\n{setup_report}Service: registered and stopped\nAutostart: {autostart}\nNext: mimux up",
+        "Mimux setup complete.\nConfiguration: {}\n{machine_name}\n{setup_report}Service: registered and stopped\nAutostart: {autostart}\nNext: mimux up{agents_step}",
         configuration.path().display(),
     )))
+}
+
+/// Starts Mimux as [`up`] does and names the next step while no device is paired.
+pub async fn up_with_next_step() -> Result<Outcome, Error> {
+    let unpaired = has_no_paired_device().await;
+    let mut outcome = up()?;
+    if unpaired {
+        outcome
+            .stdout
+            .push_str("Next: `mimux connect` opens Mimux in your browser and pairs your phone.\n");
+    }
+    Ok(outcome)
+}
+
+/// Whether nothing is paired yet, false when the database cannot tell.
+async fn has_no_paired_device() -> bool {
+    let Ok(path) = database_path() else {
+        return false;
+    };
+    if matches!(path.try_exists(), Ok(false)) {
+        return true;
+    }
+    let Ok(mut connection) = connect_database(&path).await else {
+        return false;
+    };
+    let paired: Result<bool, sqlx::Error> =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM paired_device)")
+            .fetch_one(&mut connection)
+            .await;
+    matches!(paired, Ok(false))
 }
 
 pub fn up() -> Result<Outcome, Error> {

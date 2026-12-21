@@ -91,7 +91,7 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
         }
         #[cfg(any(target_os = "linux", windows))]
         Command::Update(arguments) => crate::update::run(cli.port, &arguments),
-        Command::Up => crate::lifecycle::up(),
+        Command::Up => crate::lifecycle::up_with_next_step().await,
         Command::Down => crate::lifecycle::down(),
         Command::Status(args) => {
             crate::server::status_with_sleep_holds(resolved_port(cli.port)?, args.json).await
