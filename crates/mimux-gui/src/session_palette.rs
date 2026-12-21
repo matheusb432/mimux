@@ -655,6 +655,7 @@ fn row_icon(row: &PaletteRow) -> gtk4::Box {
         RowIcon::MissingProject => named_icon("dialog-question-symbolic"),
         RowIcon::Profile(appearance) => profile_icon(*appearance, ICON_PX),
         RowIcon::Upload => named_icon("document-send-symbolic"),
+        RowIcon::Task => named_icon("media-playback-start-symbolic"),
         RowIcon::Settings => named_icon("emblem-system-symbolic"),
         RowIcon::Appearance => named_icon("applications-graphics-symbolic"),
         RowIcon::Host => named_icon("network-server-symbolic"),

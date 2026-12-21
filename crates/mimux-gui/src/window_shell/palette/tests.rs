@@ -33,6 +33,7 @@ struct Fixture {
     settings: SettingsOffer,
     appearance: AppearanceOffer,
     upload: UploadOffer,
+    task_picker: bool,
     host_wake_offers: Vec<(RemoteHost, HostWakeOffer)>,
 }
 
@@ -115,7 +116,23 @@ impl Fixture {
             settings: SettingsOffer::Closed,
             appearance: AppearanceOffer::Closed,
             upload: UploadOffer::Unavailable,
+            task_picker: false,
             host_wake_offers: Vec::new(),
+        }
+    }
+
+    /// A server that holds no project yet.
+    fn without_projects() -> Self {
+        Self {
+            catalog: TerminalCatalog::from_sources(
+                ProfileId::try_new(1).unwrap(),
+                vec![profile(1, "Default", &[])],
+                &[],
+                &[],
+                Vec::new(),
+                &[],
+            ),
+            ..Self::new()
         }
     }
 
@@ -140,6 +157,7 @@ impl Fixture {
             settings: self.settings,
             appearance: self.appearance,
             upload: self.upload.clone(),
+            task_picker: self.task_picker,
             host_wake_offers: self.host_wake_offers.clone(),
         }
     }
@@ -157,7 +175,15 @@ impl Fixture {
     }
 
     fn open(&mut self, page: PalettePage, scope: SessionsScope) -> Option<PaletteEffect> {
-        self.with_context(|palette, context| palette.open(PaletteOpening { page, scope }, context))
+        self.open_on(PaletteOpening {
+            page,
+            scope,
+            ..PaletteOpening::default()
+        })
+    }
+
+    fn open_on(&mut self, opening: PaletteOpening) -> Option<PaletteEffect> {
+        self.with_context(|palette, context| palette.open(opening, context))
     }
 
     fn search(&mut self, query: &str) {

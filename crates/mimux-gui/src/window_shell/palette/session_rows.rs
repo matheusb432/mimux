@@ -1,6 +1,6 @@
 //! The Sessions page's rows: the catalog's sessions ranked against the search, each naming its
-//! host and what Enter does, then the Upload files, Settings, and Appearance rows. Listing only
-//! sessions without a tab, an empty search selects the shown tab's project's first one.
+//! host and what Enter does, then the window's command rows. Listing only sessions without a tab,
+//! an empty search selects the shown tab's project's first one.
 
 use std::collections::HashMap;
 
@@ -110,14 +110,11 @@ fn next_session_index(
 
 /// The Upload files row's title.
 const UPLOAD_TITLE: &str = "Upload files…";
+const TASK_TITLE: &str = "Start an agent on a task…";
+const TASK_SUMMARY: &str = "Pick a pwf task, and Claude Code or Codex starts on it";
 
-/// The row that picks files to upload for the tab behind the palette, which follows `sessions`
-/// as the Settings row does.
-pub(super) fn upload_row(
-    offer: &UploadOffer,
-    query: &str,
-    sessions: &[PaletteRow],
-) -> Option<PaletteRow> {
+/// The row that picks files to upload for the tab behind the palette.
+pub(super) fn upload_row(offer: &UploadOffer, query: &str) -> Option<PaletteRow> {
     let (detail, verb, action) = match offer {
         UploadOffer::Unavailable => return None,
         UploadOffer::Available(detail) => (detail, "Choose files", RowAction::PickUploads),
@@ -131,7 +128,7 @@ pub(super) fn upload_row(
         key: RowKey::Upload,
         section: PaletteSection::Commands,
         icon: RowIcon::Upload,
-        title: command_title(UPLOAD_TITLE, query, sessions)?,
+        title: command_title(UPLOAD_TITLE, query)?,
         program: None,
         detail: Highlighted::plain(detail.clone()),
         host: None,
@@ -145,13 +142,23 @@ pub(super) fn upload_row(
     })
 }
 
-/// The row that opens the Settings tab. It follows `sessions` while the search is empty, so an
-/// empty page still explains why it lists nothing, and once the search matches its title.
-pub(super) fn settings_row(
-    offer: SettingsOffer,
-    query: &str,
-    sessions: &[PaletteRow],
-) -> Option<PaletteRow> {
+/// The row that opens the task picker, in a window that has it.
+pub(super) fn task_row(offered: bool, query: &str) -> Option<PaletteRow> {
+    if !offered {
+        return None;
+    }
+    Some(command_row(
+        RowKey::Task,
+        RowIcon::Task,
+        command_title(TASK_TITLE, query)?,
+        TASK_SUMMARY,
+        "Choose task",
+        RowAction::OpenTaskPicker,
+    ))
+}
+
+/// The row that opens the Settings tab.
+pub(super) fn settings_row(offer: SettingsOffer, query: &str) -> Option<PaletteRow> {
     let verb = match offer {
         SettingsOffer::Unavailable => return None,
         SettingsOffer::Closed => "Open settings",
@@ -160,20 +167,15 @@ pub(super) fn settings_row(
     Some(command_row(
         RowKey::Settings,
         RowIcon::Settings,
-        command_title(SETTINGS_TITLE, query, sessions)?,
+        command_title(SETTINGS_TITLE, query)?,
         SETTINGS_SUMMARY,
         verb,
         RowAction::OpenSettings,
     ))
 }
 
-/// The row that shows or hides the Appearance panel, which follows `sessions` as the Settings row
-/// does.
-pub(super) fn appearance_row(
-    offer: AppearanceOffer,
-    query: &str,
-    sessions: &[PaletteRow],
-) -> Option<PaletteRow> {
+/// The row that shows or hides the Appearance panel.
+pub(super) fn appearance_row(offer: AppearanceOffer, query: &str) -> Option<PaletteRow> {
     let verb = match offer {
         AppearanceOffer::Closed => "Show appearance",
         AppearanceOffer::Open => "Hide appearance",
@@ -181,7 +183,7 @@ pub(super) fn appearance_row(
     Some(command_row(
         RowKey::Appearance,
         RowIcon::Appearance,
-        command_title(APPEARANCE_TITLE, query, sessions)?,
+        command_title(APPEARANCE_TITLE, query)?,
         APPEARANCE_SUMMARY,
         verb,
         RowAction::ToggleAppearance,
@@ -214,16 +216,12 @@ pub(super) fn command_row(
     }
 }
 
-/// A command row's title while it shows: after `sessions` while the search is empty, and once
-/// the search appears in the title, with the matched characters marked.
-pub(super) fn command_title(
-    title: &str,
-    query: &str,
-    sessions: &[PaletteRow],
-) -> Option<Highlighted> {
+/// A command row's title while it shows: while the search is empty, and once the search appears in
+/// the title, with the matched characters marked.
+pub(super) fn command_title(title: &str, query: &str) -> Option<Highlighted> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
-        return (!sessions.is_empty()).then(|| Highlighted::plain(title.to_owned()));
+        return Some(Highlighted::plain(title.to_owned()));
     }
     let lowercase = title.to_lowercase();
     let start_bytes = lowercase.find(&query)?;

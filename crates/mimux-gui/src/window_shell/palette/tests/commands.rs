@@ -1,4 +1,4 @@
-//! The window's command rows on the Sessions page: Upload files, Settings, and Appearance.
+//! The window's command rows on the Sessions page.
 
 use super::*;
 
@@ -134,5 +134,57 @@ fn the_new_project_row_opens_the_card_that_creates_one() {
     assert_eq!(
         fixture.command(PaletteCommand::Activate),
         Some(PaletteEffect::EditCatalog(CatalogEditorTarget::NewProject))
+    );
+}
+
+#[test]
+fn without_projects_the_palette_offers_to_create_one_first() {
+    let mut fixture = Fixture::without_projects();
+    assert_eq!(
+        fixture.labeled_rows(),
+        [
+            "Commands: New project… -> Create",
+            "Commands: Settings -> Open settings",
+            "Commands: Appearance -> Show appearance",
+        ]
+    );
+    let view = fixture.view();
+    assert_eq!(
+        view.notice,
+        Some(Notice::Hint(
+            "No projects yet. Add a folder to open terminals in it.".to_owned()
+        ))
+    );
+    assert_eq!(view.empty, None);
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::EditCatalog(CatalogEditorTarget::NewProject))
+    );
+
+    fixture.search("zzz");
+    let view = fixture.view();
+    assert_eq!(view.empty.as_deref(), Some("No session matches “zzz”."));
+    assert_eq!(fixture.command(PaletteCommand::Activate), None);
+    assert_eq!(
+        fixture.view().notice,
+        None,
+        "the empty text already says it"
+    );
+}
+
+#[test]
+fn the_task_row_opens_the_task_picker_in_a_window_that_has_one() {
+    let mut fixture = Fixture::new();
+    fixture.search("agent");
+    assert_eq!(fixture.labeled_rows(), Vec::<String>::new());
+
+    fixture.task_picker = true;
+    assert_eq!(
+        fixture.labeled_rows(),
+        ["Commands: Start an agent on a task… -> Choose task"]
+    );
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::OpenTaskPicker)
     );
 }

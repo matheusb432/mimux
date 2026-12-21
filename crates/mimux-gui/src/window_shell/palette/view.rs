@@ -85,6 +85,7 @@ pub enum RowIcon {
     /// A profile's icon in its color.
     Profile(ProfileAppearance),
     Upload,
+    Task,
     Settings,
     Appearance,
     Host,
@@ -99,6 +100,7 @@ pub enum RowKey {
     Profile(ProfileId),
     Project(ProjectId),
     Upload,
+    Task,
     Settings,
     Appearance,
     Hosts,
@@ -123,6 +125,7 @@ pub(super) enum RowAction {
     OpenSettings,
     ToggleAppearance,
     PickUploads,
+    OpenTaskPicker,
     ShowHosts,
     RetryHost,
     WakeHost(RemoteHost),
@@ -242,6 +245,10 @@ impl Palette {
             },
             scope: self.scope(context),
             empty: rows.is_empty().then(|| self.empty_text(context)),
+            notice: self
+                .notice
+                .clone()
+                .or_else(|| self.first_project_hint(context, &rows).map(Notice::Hint)),
             footer: self.footer(
                 rows.get(selected.unwrap_or(usize::MAX)),
                 kill.is_some(),
@@ -250,7 +257,6 @@ impl Palette {
             rows,
             selected,
             kill,
-            notice: self.notice.clone(),
             pending: self.pending.is_some(),
         }
     }
@@ -281,17 +287,36 @@ impl Palette {
         }
     }
 
+    /// What to do on a page that lists no project yet, beside its command rows.
+    fn first_project_hint(
+        &self,
+        context: &PaletteContext<'_>,
+        rows: &[PaletteRow],
+    ) -> Option<String> {
+        let projectless = match &self.page {
+            Page::Sessions => context
+                .catalog
+                .is_some_and(|catalog| catalog.sessions.is_empty()),
+            Page::Projects(_) => {
+                !rows.is_empty()
+                    && rows
+                        .iter()
+                        .all(|row| row.section == PaletteSection::Commands)
+            }
+            Page::Profiles | Page::Hosts => false,
+        };
+        (projectless && self.text().trim().is_empty())
+            .then(|| "No projects yet. Add a folder to open terminals in it.".to_owned())
+    }
+
     fn empty_text(&self, context: &PaletteContext<'_>) -> String {
         match &self.page {
             Page::Sessions if context.catalog.is_none() => "Waiting for the server…".to_owned(),
-            Page::Sessions if self.query.trim().is_empty() => {
-                "This profile has no projects. Press Tab to choose a profile and add projects."
-                    .to_owned()
-            }
             Page::Sessions => format!("No session matches “{}”.", self.query.trim()),
             Page::Profiles => "No profile matches the filter.".to_owned(),
             Page::Hosts => "No configured host matches the filter.".to_owned(),
             Page::Projects(page) if page.editor.is_none() => "Loading projects…".to_owned(),
+            Page::Projects(_) if self.filter.trim().is_empty() => "No projects yet.".to_owned(),
             Page::Projects(_) => "No project matches the filter.".to_owned(),
         }
     }

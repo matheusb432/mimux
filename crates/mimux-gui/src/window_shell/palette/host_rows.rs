@@ -16,18 +16,14 @@ use super::{
     session_rows::{command_row, command_title},
 };
 
-pub(super) fn hosts_row(
-    catalog: &TerminalCatalog,
-    query: &str,
-    sessions: &[PaletteRow],
-) -> Option<PaletteRow> {
+pub(super) fn hosts_row(catalog: &TerminalCatalog, query: &str) -> Option<PaletteRow> {
     if catalog.remote_hosts.is_empty() {
         return None;
     }
     Some(command_row(
         RowKey::Hosts,
         RowIcon::Host,
-        command_title("Hosts", query, sessions)?,
+        command_title("Hosts", query)?,
         "Connection status, last reached, retry, and diagnostics",
         "Inspect hosts",
         RowAction::ShowHosts,

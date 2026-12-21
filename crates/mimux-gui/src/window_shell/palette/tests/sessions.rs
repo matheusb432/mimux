@@ -310,3 +310,22 @@ fn escape_steps_back_and_hides_only_with_a_tab_to_return_to() {
     fixture.hideable = false;
     assert_eq!(fixture.command(PaletteCommand::Dismiss), None);
 }
+
+#[test]
+fn an_opening_on_a_session_selects_it_once_the_catalog_lists_it() {
+    let opening = || PaletteOpening {
+        session: Some(local("beta-2")),
+        ..PaletteOpening::default()
+    };
+    let mut fixture = Fixture::new();
+    let listed = std::mem::replace(&mut fixture.catalog, Fixture::without_projects().catalog);
+    fixture.open_on(opening());
+    assert_eq!(fixture.selected().as_deref(), Some("New project…"));
+    fixture.catalog = listed;
+    assert_eq!(fixture.selected().as_deref(), Some("New beta-2"));
+
+    fixture.search("new");
+    fixture.with_context(|palette, context| palette.show_sessions(opening(), context));
+    assert_eq!(fixture.view().text, "", "the search could hide the session");
+    assert_eq!(fixture.selected().as_deref(), Some("New beta-2"));
+}

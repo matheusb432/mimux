@@ -507,18 +507,17 @@ fn a_folder_suggests_a_new_projects_fields_until_the_user_edits_each() {
     };
     assert_eq!(project.id, project_id("APP"));
     assert_eq!(joined, Some(profile_id(1)));
-    let [load] = fixture.reply(
-        create.id,
-        CatalogEditorOutcome::ProjectCreated(project_id("APP")),
-    );
     assert_eq!(
-        load.kind,
-        CatalogEditorRequestKind::LoadProject(project_id("APP"))
+        fixture.editor.reply(CatalogEditorReply {
+            id: create.id,
+            outcome: CatalogEditorOutcome::ProjectCreated(project.mux_session_name),
+        }),
+        [CatalogEditorEffect::ShowPalette(PaletteOpening {
+            session: Some(local("garden")),
+            ..PaletteOpening::default()
+        })]
     );
-    assert_eq!(
-        fixture.view().notice,
-        Some(Notice::Success("Created Phone app.".to_owned()))
-    );
+    assert!(!fixture.editor.is_shown());
 }
 
 #[test]

@@ -314,15 +314,22 @@ async fn a_project_is_created_in_the_shown_profile_then_paused_resumed_and_delet
         &mut fixture,
         CatalogEditorCommand::EditProject(ProjectEdit::Directory(folder.display().to_string())),
     );
-    let id = view(&fixture.window.shell).project.unwrap().project_id.text;
+    let draft = view(&fixture.window.shell).project.unwrap();
+    let id = draft.project_id.text;
+    let session = SessionName::try_new(draft.session_name.text).unwrap();
+    let created = RowKey::Session(HostSession::local(session));
     command(&mut fixture, CatalogEditorCommand::Save);
     fixture
         .window
-        .until("edits the created project", |shell| {
-            view(shell).target == CatalogEditorTarget::Project(project_id(&id))
-                && view(shell).look.is_some()
+        .until("selected the created project in the palette", |shell| {
+            shell.palette_view().is_some_and(|palette| {
+                palette.page == PalettePage::Sessions
+                    && palette.selected_row().map(|row| &row.key) == Some(&created)
+            })
         })
         .await;
+    assert!(!fixture.window.shell.catalog_editor_shown());
+    open(&mut fixture, CatalogEditorTarget::Project(project_id(&id))).await;
     assert_eq!(
         fixture.profile_projects(fixture.work).await,
         ["BET", "ALP", id.as_str()]

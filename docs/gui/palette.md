@@ -7,7 +7,7 @@ Type part of a session, project, or computer name, then press Enter. Exact sessi
 
 - **Sessions** lists sessions that are open or running.
 - **Start new** lists what Enter would start: each project's own session, or its next number, such as `atlas-2`. Projects outside the current profile come last, dimmed, and choosing one adds it to the profile.
-- **Commands** holds Settings, Appearance, Hosts, **Upload files…**, and **New project…**.
+- **Commands** holds **Upload files…**, **Start an agent on a task…**, which opens the [task picker](task-picker.md), Settings, Appearance, Hosts, and **New project…**. Without projects, **New project…** comes first.
 
 The label at the end of each row says what Enter does, such as **Switch to tab**, **Attach**, or **Start session**.
 

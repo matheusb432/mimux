@@ -23,8 +23,8 @@ use crate::{
     widget_parts::{keycap, set_class},
 };
 
-/// Keeps a centered card clear of the stage's sides.
-const CARD_MARGIN_SIDE_PX: i32 = 16;
+/// Keeps a centered card clear of the stage's sides and bottom.
+const CARD_MARGIN_PX: i32 = 16;
 /// The classes that color a notice by its kind.
 const NOTICE_KIND_CLASSES: [&str; 3] = ["failure", "success", "hint"];
 /// Between a stage card's hints, as wide as the card's padding.
@@ -61,8 +61,9 @@ impl StageCardLayer {
             .valign(gtk4::Align::Start)
             .hexpand(true)
             .margin_top(placement.margin_top_px)
-            .margin_start(CARD_MARGIN_SIDE_PX)
-            .margin_end(CARD_MARGIN_SIDE_PX)
+            .margin_bottom(CARD_MARGIN_PX)
+            .margin_start(CARD_MARGIN_PX)
+            .margin_end(CARD_MARGIN_PX)
             .build();
         let scrim = gtk4::Box::builder()
             .css_classes(["palette-scrim"])

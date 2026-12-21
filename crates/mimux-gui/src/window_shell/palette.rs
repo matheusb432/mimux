@@ -1,7 +1,7 @@
 //! The session palette, without a toolkit: it searches the selected profile's sessions, projects,
 //! and hosts and names what Enter does on each row; it also switches profiles, edits a profile's
-//! projects, picks files to upload for the tab behind it, opens the window's Settings tab, and
-//! toggles its Appearance panel.
+//! projects, picks files to upload for the tab behind it, opens the task picker and the window's
+//! Settings tab, and toggles its Appearance panel.
 //!
 //! The window shell shows the palette while its picker is selected, builds a [`PaletteContext`]
 //! from its catalog and tabs, and applies the [`PaletteEffect`] each command returns: switching or
@@ -28,7 +28,7 @@ use self::{
     host_rows::{away_tab_rows, host_rows, hosts_row},
     profile_pages::{ProjectsPage, new_profile_row, new_project_row, profile_rows},
     requests::{Pending, PendingKind},
-    session_rows::{appearance_row, session_rows, settings_row, upload_row},
+    session_rows::{appearance_row, session_rows, settings_row, task_row, upload_row},
     view::RowAction,
 };
 pub use self::{
@@ -109,10 +109,12 @@ pub(super) enum SessionsScope {
 }
 
 /// The page a requested palette opens on, and the sessions its Sessions page lists.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct PaletteOpening {
     pub page: PalettePage,
     pub scope: SessionsScope,
+    /// The session whose row the Sessions page selects once its catalog lists it.
+    pub session: Option<HostSession>,
 }
 
 impl Default for PaletteOpening {
@@ -120,6 +122,7 @@ impl Default for PaletteOpening {
         Self {
             page: PalettePage::Sessions,
             scope: SessionsScope::Every,
+            session: None,
         }
     }
 }
@@ -140,6 +143,8 @@ pub(super) enum PaletteEffect {
     ToggleAppearance,
     /// Picks files to upload for the tab behind the palette.
     PickUploads,
+    /// Opens the task picker in the palette's place.
+    OpenTaskPicker,
     /// Opens the card that edits or creates a profile or project in the palette's place.
     EditCatalog(CatalogEditorTarget),
     /// Asks the desktop to wake a configured host.
@@ -189,6 +194,8 @@ pub(super) struct PaletteContext<'a> {
     pub settings: SettingsOffer,
     pub appearance: AppearanceOffer,
     pub upload: UploadOffer,
+    /// Whether the window has the task picker, which the task row opens.
+    pub task_picker: bool,
     /// What the window offers for waking each configured host it offers anything for.
     pub host_wake_offers: Vec<(RemoteHost, super::host_wake::HostWakeOffer)>,
 }
@@ -257,7 +264,7 @@ impl Palette {
         self.reset();
         self.sessions_scope = opening.scope;
         let effect = self.show_page(opening.page);
-        self.select_next_session(context);
+        self.select_opened(opening.session, context);
         effect
     }
 
@@ -274,11 +281,21 @@ impl Palette {
             .map(|row| row.key.clone());
     }
 
-    /// Shows the Sessions page listing `scope` while the palette shows.
-    pub(super) fn show_sessions(&mut self, scope: SessionsScope, context: &PaletteContext<'_>) {
-        self.sessions_scope = scope;
+    /// Shows the Sessions page as `opening` asks while the palette shows.
+    pub(super) fn show_sessions(&mut self, opening: PaletteOpening, context: &PaletteContext<'_>) {
+        self.sessions_scope = opening.scope;
         self.show_page(PalettePage::Sessions);
-        self.select_next_session(context);
+        if opening.session.is_some() {
+            self.query.clear();
+        }
+        self.select_opened(opening.session, context);
+    }
+
+    fn select_opened(&mut self, session: Option<HostSession>, context: &PaletteContext<'_>) {
+        match session {
+            Some(session) => self.selected = Some(RowKey::Session(session)),
+            None => self.select_next_session(context),
+        }
     }
 
     /// Selects what the search selects on the Sessions page when it lists sessions without a
@@ -440,13 +457,17 @@ impl Palette {
                         rows.closest = rows.closest.or(Some(rows.rows.len()));
                         rows.rows.push(row);
                     }
-                    let commands = [
-                        upload_row(&context.upload, &self.query, &rows.rows),
-                        settings_row(context.settings, &self.query, &rows.rows),
-                        appearance_row(context.appearance, &self.query, &rows.rows),
-                        hosts_row(catalog, &self.query, &rows.rows),
-                        new_project_row(&self.query, &rows.rows),
+                    let mut commands = [
+                        upload_row(&context.upload, &self.query),
+                        task_row(context.task_picker, &self.query),
+                        settings_row(context.settings, &self.query),
+                        appearance_row(context.appearance, &self.query),
+                        hosts_row(catalog, &self.query),
+                        new_project_row(&self.query),
                     ];
+                    if catalog.sessions.is_empty() {
+                        commands.rotate_right(1);
+                    }
                     for row in commands.into_iter().flatten() {
                         rows.closest = rows.closest.or(Some(rows.rows.len()));
                         rows.rows.push(row);
@@ -471,7 +492,9 @@ impl Palette {
             },
             Page::Profiles => {
                 let mut rows = profile_rows(context, &self.filter);
-                rows.extend(new_profile_row(&self.filter, &rows));
+                if context.catalog.is_some() {
+                    rows.extend(new_profile_row(&self.filter));
+                }
                 PageRows {
                     rows,
                     closest: Some(0),
@@ -482,7 +505,7 @@ impl Palette {
                     let mut rows = editor.rows(&self.filter);
                     // A new project joins the profile the window shows.
                     if context.profile_id == Some(page.profile_id) {
-                        rows.extend(new_project_row(&self.filter, &rows));
+                        rows.extend(new_project_row(&self.filter));
                     }
                     rows
                 }),

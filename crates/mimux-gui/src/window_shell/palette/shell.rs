@@ -39,8 +39,8 @@ impl WindowShell {
 
     fn request_sessions(&mut self, scope: SessionsScope) {
         self.request_opening(PaletteOpening {
-            page: PalettePage::Sessions,
             scope,
+            ..PaletteOpening::default()
         });
     }
 
@@ -48,13 +48,13 @@ impl WindowShell {
     pub fn request_palette(&mut self, page: PalettePage) {
         self.request_opening(PaletteOpening {
             page,
-            scope: SessionsScope::Every,
+            ..PaletteOpening::default()
         });
     }
 
     /// Shows the palette on `opening` once a shown catalog editor gave way to it.
     fn request_opening(&mut self, opening: PaletteOpening) {
-        if !self.closing && !self.leave_catalog_editor(Leave::Palette(opening)) {
+        if !self.closing && !self.leave_catalog_editor(Leave::Palette(opening.clone())) {
             self.show_palette(opening);
         }
     }
@@ -74,7 +74,7 @@ impl WindowShell {
         } else if opening.page == PalettePage::Sessions {
             self.with_lifted(
                 |shell| &mut shell.palette,
-                |palette, shell| palette.show_sessions(opening.scope, &shell.palette_context()),
+                |palette, shell| palette.show_sessions(opening, &shell.palette_context()),
             );
         } else {
             let effect = self.palette.show_page(opening.page);
@@ -173,6 +173,7 @@ impl WindowShell {
                 &self.drop_plan(self.tabs.shown_in_row(), None),
                 self.catalog.as_ref(),
             ),
+            task_picker: self.capabilities.task_picker,
             host_wake_offers: self.host_wake_offers(),
         }
     }
@@ -200,6 +201,9 @@ impl WindowShell {
                 self.dismiss_picker();
             }
             Some(PaletteEffect::PickUploads) => self.pick_uploads(),
+            Some(PaletteEffect::OpenTaskPicker) => {
+                self.open_task_picker();
+            }
             Some(PaletteEffect::EditCatalog(target)) => {
                 self.open_catalog_editor(target);
             }

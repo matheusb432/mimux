@@ -8,7 +8,7 @@ Open the card in any of these ways:
 - **Edit profile…** or **New profile…** in the profile list in the header.
 - F2 or the pencil on a row of the [palette](palette.md), or its **New project…** and **New profile…** rows.
 
-A new project starts from its folder, whose name suggests the rest, and joins the profile the window shows. A new profile needs only a name.
+A new project starts from its folder, whose name suggests the rest, and joins the profile the window shows. Creating it returns to the palette with the project selected, so Enter opens its first terminal. A new profile needs only a name.
 
 ## Look
 

@@ -8,18 +8,9 @@ use super::{
 
 impl Palette {
     pub(super) fn activate(&mut self, rows: &[PaletteRow]) -> Option<PaletteEffect> {
-        let Some(row) = self.selected_index(rows).and_then(|index| rows.get(index)) else {
-            self.notice = Some(Notice::Hint(match self.page {
-                Page::Sessions if self.query.trim().is_empty() => {
-                    "No project sessions are available.".to_owned()
-                }
-                Page::Sessions => format!("No session matches “{}”.", self.query.trim()),
-                Page::Profiles | Page::Hosts | Page::Projects(_) => {
-                    "Nothing matches the filter.".to_owned()
-                }
-            }));
-            return None;
-        };
+        let row = self
+            .selected_index(rows)
+            .and_then(|index| rows.get(index))?;
         let subject = row.title.text.clone();
         match row.action.clone() {
             RowAction::SwitchTab(tab) => Some(PaletteEffect::SelectTab(tab)),
@@ -53,6 +44,7 @@ impl Palette {
             RowAction::OpenSettings => Some(PaletteEffect::OpenSettings),
             RowAction::ToggleAppearance => Some(PaletteEffect::ToggleAppearance),
             RowAction::PickUploads => Some(PaletteEffect::PickUploads),
+            RowAction::OpenTaskPicker => Some(PaletteEffect::OpenTaskPicker),
             RowAction::Create(target) => self.edit_catalog(target),
             RowAction::ShowHosts => self.show_page(PalettePage::Hosts),
             RowAction::RetryHost => {

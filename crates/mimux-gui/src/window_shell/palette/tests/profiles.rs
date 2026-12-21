@@ -160,3 +160,33 @@ fn unsaved_members_keep_the_palette_and_a_missing_member_has_no_card() {
     assert!(matches!(fixture.view().notice, Some(Notice::Hint(_))));
     assert_eq!(fixture.view().scope, "Projects in Work, unsaved");
 }
+
+#[test]
+fn a_profiles_page_without_projects_says_so() {
+    let page = |fixture: &mut Fixture, id: i64| {
+        let load = request(fixture.open(
+            PalettePage::Projects(ProfileId::try_new(id).unwrap()),
+            SessionsScope::Every,
+        ));
+        fixture.palette.reply(PaletteReply {
+            id: load.id,
+            outcome: PaletteOutcome::ProfileProjects(ProfileProjects {
+                profile: profile(id, "Default", &[]),
+                projects: Vec::new(),
+            }),
+        });
+        fixture.view()
+    };
+    let mut fixture = Fixture::without_projects();
+    let shown = page(&mut fixture, 1);
+    assert_eq!(
+        fixture.labeled_rows(),
+        ["Commands: New project… -> Create"],
+        "a new project joins the shown profile"
+    );
+    assert!(matches!(shown.notice, Some(Notice::Hint(_))));
+
+    let other = page(&mut fixture, 2);
+    assert_eq!(other.rows, []);
+    assert_eq!(other.empty.as_deref(), Some("No projects yet."));
+}

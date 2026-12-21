@@ -182,25 +182,24 @@ pub(super) fn profile_rows(context: &PaletteContext<'_>, filter: &str) -> Vec<Pa
         .collect()
 }
 
-/// The row that creates a profile, which follows `listed` as the Settings row follows sessions.
-pub(super) fn new_profile_row(filter: &str, listed: &[PaletteRow]) -> Option<PaletteRow> {
+/// The row that creates a profile.
+pub(super) fn new_profile_row(filter: &str) -> Option<PaletteRow> {
     Some(command_row(
         RowKey::NewProfile,
         RowIcon::Create,
-        command_title(NEW_PROFILE_TITLE, filter, listed)?,
+        command_title(NEW_PROFILE_TITLE, filter)?,
         "Groups the projects you use together",
         "Create",
         RowAction::Create(CatalogEditorTarget::NewProfile),
     ))
 }
 
-/// The row that creates a project in the profile the window shows, which follows `listed` as the
-/// Settings row follows sessions.
-pub(super) fn new_project_row(filter: &str, listed: &[PaletteRow]) -> Option<PaletteRow> {
+/// The row that creates a project in the profile the window shows.
+pub(super) fn new_project_row(filter: &str) -> Option<PaletteRow> {
     Some(command_row(
         RowKey::NewProject,
         RowIcon::Create,
-        command_title(NEW_PROJECT_TITLE, filter, listed)?,
+        command_title(NEW_PROJECT_TITLE, filter)?,
         "Adds a folder to this profile",
         "Create",
         RowAction::Create(CatalogEditorTarget::NewProject),

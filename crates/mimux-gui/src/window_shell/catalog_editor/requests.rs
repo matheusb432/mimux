@@ -2,7 +2,7 @@
 
 use mimux_models::{
     NewProject, Profile, ProfileId, ProfileName, Project, ProjectChanges, ProjectId,
-    ProjectUpdateWarnings,
+    ProjectMuxSessionName, ProjectUpdateWarnings,
     profiles::{appearance::ProfileAppearance, update::ObservedChange},
     terminal_layout::TerminalLayoutId,
 };
@@ -94,7 +94,8 @@ pub enum CatalogEditorOutcome {
         profile: Box<Profile>,
         failure: Option<String>,
     },
-    ProjectCreated(ProjectId),
+    /// The new project's session name, which the card's Create leaves to open.
+    ProjectCreated(ProjectMuxSessionName),
     ProfileCreated(ProfileId),
     Deleted,
     /// The request failed; the message explains how.

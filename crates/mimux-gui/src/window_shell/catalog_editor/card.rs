@@ -2,8 +2,8 @@
 //! anything.
 
 use mimux_models::{
-    Profile, Project, ProjectAppearance, ProjectChanges, ProjectColor, ProjectIcon, ProjectStatus,
-    ProjectUpdateWarnings,
+    HostSession, Profile, Project, ProjectAppearance, ProjectChanges, ProjectColor, ProjectIcon,
+    ProjectStatus, ProjectUpdateWarnings,
     profiles::{
         appearance::{ProfileAppearance, ProfileIcon},
         update::ObservedChange,
@@ -739,11 +739,11 @@ impl Card {
                     None => Notice::Success(success),
                 });
             }
-            CatalogEditorOutcome::ProjectCreated(id) => {
-                return CardStep::Created {
-                    target: CatalogEditorTarget::Project(id),
-                    notice: success,
-                };
+            CatalogEditorOutcome::ProjectCreated(session_name) => {
+                return CardStep::Leave(Leave::Palette(PaletteOpening {
+                    session: Some(HostSession::local(session_name.into())),
+                    ..PaletteOpening::default()
+                }));
             }
             CatalogEditorOutcome::ProfileCreated(id) => {
                 return CardStep::Created {

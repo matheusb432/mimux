@@ -103,7 +103,9 @@ async fn outcome(
             profile_id,
         } => {
             client.create_project(&project, profile_id).await?;
-            Ok(CatalogEditorOutcome::ProjectCreated(project.id))
+            Ok(CatalogEditorOutcome::ProjectCreated(
+                project.mux_session_name,
+            ))
         }
         CatalogEditorRequestKind::CreateProfile(name) => Ok(CatalogEditorOutcome::ProfileCreated(
             client.create_profile(&name).await?,
