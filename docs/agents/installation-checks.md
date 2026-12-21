@@ -26,7 +26,7 @@ mimux autostart enable
 mimux autostart disable
 ```
 
-The first status is stopped, the second is healthy and loopback-only, and the final autostart state is disabled. Start Mimux once before the autostart commands so the server can create and migrate the database.
+The first status is stopped, the second is healthy and loopback-only within a few seconds of `mimux up`, and the final autostart state is disabled. Start Mimux once before the autostart commands so the server can create and migrate the database.
 
 `just --yes cli smoke <bin-directory>` runs this sequence against installed executables and also checks that the server serves the embedded client; then it runs `mimux uninstall` and checks that `mimux up` fails because no service is registered. It replaces and then removes the current user's Mimux service registration, Tailscale Serve mapping, and agent hooks, so run it only on disposable hosts such as CI runners and test VMs. The [Windows workflow](../../.github/workflows/windows.yml) exercises the packaged binaries. The [macOS workflow](../../.github/workflows/macos.yml) tests a source build.
 
@@ -49,7 +49,7 @@ Use a standard, non-elevated PowerShell session.
 
 1. Run the common smoke test's sequence by hand, since `just cli smoke` uninstalls Mimux at its end, and confirm setup did not show a UAC prompt or leave the server running.
 2. Run `Get-ScheduledTask -TaskName 'Mimux Server'` and confirm the task is Ready after setup.
-3. Inspect `(Get-ScheduledTask -TaskName 'Mimux Server').Principal`; `LogonType` must be `InteractiveToken` and `RunLevel` must be `Limited` or `LeastPrivilege`, depending on the PowerShell display version.
+3. Inspect `(Get-ScheduledTask -TaskName 'Mimux Server').Principal`; `LogonType` must be `Interactive` or `InteractiveToken` and `RunLevel` must be `Limited` or `LeastPrivilege`, depending on the PowerShell display version.
 4. Confirm `(Get-ScheduledTask -TaskName 'Mimux Server').Triggers` is empty after setup and disable, and contains one logon trigger after enable.
 5. Run `mimux up`; confirm `mimux status --json` reports `healthy`, the listener is loopback-only, the process is `mimux-server.exe`, and no persistent console window remains open.
 6. Enable autostart, sign out and back in, and confirm the server starts. Disable it, sign out and back in again, and confirm the server stays stopped.

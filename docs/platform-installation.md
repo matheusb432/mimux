@@ -130,10 +130,10 @@ On Windows, the task runs as you, without administrator rights. A console window
 
 The phone connects to terminals over UDP, which your firewall may block.
 
-- **Windows** blocks it until you add a rule. Run the one that `mimux doctor` prints, in an administrator PowerShell. For a release install it looks like this:
+- **Windows** blocks it until you add a rule. Run the one the installer prints, in an administrator PowerShell. It looks like this, with your user name in the path:
 
   ```powershell
-  New-NetFirewallRule -DisplayName "Mimux terminals" -Direction Inbound -Program "$env:LOCALAPPDATA\Programs\mimux\mimux-server.exe" -Protocol UDP -LocalPort 7681 -Action Allow -Profile Private
+  New-NetFirewallRule -DisplayName "Mimux terminals" -Direction Inbound -Program "C:\Users\YOU\AppData\Local\Programs\mimux\mimux-server.exe" -Protocol UDP -LocalPort 7681 -Action Allow -Profile Private
   ```
 
 - **macOS**, with its firewall on, asks whether to allow `mimux-server`, and asks again after each rebuild.

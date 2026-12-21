@@ -42,7 +42,7 @@ mimux doctor
 
 If your organization manages the script policy, that first command may have no effect. Ask whoever manages it.
 
-The programs go to `%LOCALAPPDATA%\Programs\mimux`, which the installer adds to your `PATH`. Reopen other terminals to pick up the change. Phone terminals also need a [firewall rule](platform-installation.md#platform-differences).
+The programs go to `%LOCALAPPDATA%\Programs\mimux`, which the installer adds to your `PATH`. Reopen other terminals to pick up the change. If `mimux doctor` says the server isn't running right after `mimux up`, run it again. Only one Windows account per computer can have Mimux installed. Phone terminals also need a [firewall rule](platform-installation.md#platform-differences).
 
 ## Choose a version
 
@@ -60,6 +60,7 @@ bash release/install.sh --from release
 ```
 
 ```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 gh release download vX.Y.Z --repo matheusb432/mimux --dir release --pattern install.ps1 --pattern SHA256SUMS --pattern 'mimux-*-x86_64-pc-windows-msvc.zip'
 .\release\install.ps1 -From release
 ```
