@@ -273,14 +273,24 @@ async fn each_launcher_place_goes_to_its_tools_action_and_the_unplaced_launchers
 
     tower.upgrade().await;
 
-    assert_eq!(tower.places().await, with_tool_actions(places_before));
+    // Later migrations can seed independent layouts. Compare the setups that held the launchers.
+    let mut places = tower.places().await;
+    places.retain(|place| {
+        places_before
+            .iter()
+            .any(|before| before.0 == place.0 && before.1 == place.1)
+    });
+    assert_eq!(places, with_tool_actions(places_before));
     assert_eq!(tower.launchers().await, ["pwf draft"]);
+    let mut arrangements = tower.versions("core.terminal_controls").await;
+    arrangements.retain(|entry| arrangements_before.iter().any(|before| before.0 == entry.0));
     assert_eq!(
-        tower.versions("core.terminal_controls").await,
-        arrangements_before,
+        arrangements, arrangements_before,
         "a changed arrangement keeps its version"
     );
-    assert_eq!(tower.versions("core.terminal_keybar").await, keybars_before);
+    let mut keybars = tower.versions("core.terminal_keybar").await;
+    keybars.retain(|entry| keybars_before.iter().any(|before| before.0 == entry.0));
+    assert_eq!(keybars, keybars_before);
     let newest_before = arrangements_before
         .iter()
         .chain(&keybars_before)
@@ -324,14 +334,17 @@ async fn assert_boxes_converge_keeping_the_edit(tower_pull: TowerPull) {
     let gus = Replica::connect(&gus_path).await;
     gus.run("UPDATE local_machine SET name = 'gus'; UPDATE replica_store SET incarnation = 2")
         .await;
-    let edited_keybar: String = sqlx::query_scalar(
-        "SELECT keybar.shared_id FROM terminal_keybar_action AS slot \
-         JOIN terminal_keybar AS keybar USING (terminal_keybar_id) \
-         JOIN terminal_action USING (terminal_action_id) WHERE display_name = 'pwf'",
-    )
-    .fetch_one(&tower.pool)
-    .await
-    .unwrap();
+    let original = tower.places().await;
+    let launcher = |kind: &str, name: &str| {
+        &original
+            .iter()
+            .find(|place| place.0 == kind && place.4 == name)
+            .unwrap()
+            .1
+    };
+    let edited_keybar = launcher("keybar", "pwf");
+    let edited_controls = launcher("controls", "gtl");
+    let edited_menu = launcher("menu", "pwf");
 
     gus.upgrade().await;
     gus.run(&format!(
@@ -339,6 +352,8 @@ async fn assert_boxes_converge_keeping_the_edit(tower_pull: TowerPull) {
              (SELECT terminal_control_id FROM terminal_control \
               JOIN terminal_action_built_in USING (terminal_action_id) \
               WHERE built_in_action = 'toggle_gtl') \
+           AND terminal_controls_id = \
+             (SELECT terminal_controls_id FROM terminal_controls WHERE shared_id = '{edited_controls}') \
            AND keyboard_shown = 0 AND y = 388.0; \
          DELETE FROM terminal_keybar_action WHERE terminal_action_id = \
              (SELECT terminal_action_id FROM terminal_action_built_in \
@@ -367,7 +382,8 @@ async fn assert_boxes_converge_keeping_the_edit(tower_pull: TowerPull) {
     let tool_places: Vec<(&str, &str, f64)> = places
         .iter()
         .filter(|place| place.4.starts_with("toggle_") && place.0 != "menu")
-        .filter(|place| place.0 != "keybar" || place.1 == edited_keybar)
+        .filter(|place| place.0 != "keybar" || &place.1 == edited_keybar)
+        .filter(|place| place.0 != "controls" || &place.1 == edited_controls)
         .map(|place| (place.0.as_str(), place.4.as_str(), place.5))
         .collect();
     assert_eq!(
@@ -377,9 +393,12 @@ async fn assert_boxes_converge_keeping_the_edit(tower_pull: TowerPull) {
     );
     let pwf_menu_entries = places
         .iter()
-        .filter(|place| place.0 == "menu" && place.4 == "toggle_pwf")
+        .filter(|place| place.0 == "menu" && &place.1 == edited_menu && place.4 == "toggle_pwf")
         .count();
-    let pwf_menu_entries_seeded = 1;
+    let pwf_menu_entries_seeded = original
+        .iter()
+        .filter(|place| place.0 == "menu" && &place.1 == edited_menu && place.4 == "toggle_pwf")
+        .count();
     assert_eq!(
         pwf_menu_entries,
         pwf_menu_entries_seeded + 1,

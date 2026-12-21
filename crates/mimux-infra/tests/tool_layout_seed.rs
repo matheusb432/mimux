@@ -218,3 +218,86 @@ async fn an_aggregate_a_peer_deleted_or_a_label_in_use_is_not_seeded() {
             .unwrap();
     assert!(!seeded_push);
 }
+
+#[tokio::test]
+async fn mobile_layout_is_available_without_replacing_the_selected_layout() {
+    let directory = tempfile::tempdir().unwrap();
+    let pool = upgraded_database(
+        &directory.path().join("mimux.db"),
+        &["UPDATE terminal_layout SET title = 'Workshop' WHERE terminal_layout_id = 1".to_owned()],
+    )
+    .await;
+    let selected: String = sqlx::query_scalar(
+        "SELECT title FROM terminal_layout JOIN system_settings \
+         ON terminal_layout_id = default_terminal_layout_id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(selected, "Workshop");
+
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT coalesce(built_in_action, modifier || '+' || key) FROM terminal_layout \
+         JOIN terminal_keybar_action USING (terminal_keybar_id) \
+         LEFT JOIN terminal_action_key_combination USING (terminal_action_id) \
+         LEFT JOIN terminal_action_built_in USING (terminal_action_id) \
+         WHERE title = 'Mobile' ORDER BY position",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        keys,
+        [
+            "alt+w",
+            "toggle_gtl",
+            "control+j",
+            "escape",
+            "tab",
+            "control",
+            "alt",
+            "home",
+            "end",
+            "paste_clipboard"
+        ]
+    );
+
+    let controls: Vec<(bool, String)> = sqlx::query_as(
+        "SELECT keyboard_shown, coalesce(widget, built_in_action, modifier || '+' || key, key) \
+         FROM terminal_controls JOIN terminal_control_placement USING (terminal_controls_id) \
+         JOIN terminal_control USING (terminal_control_id) \
+         LEFT JOIN terminal_action_key_combination USING (terminal_action_id) \
+         LEFT JOIN terminal_action_built_in USING (terminal_action_id) \
+         WHERE title = 'Mobile' ORDER BY keyboard_shown, position",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(controls.contains(&(true, "arrow_keys".to_owned())));
+    for shortcut in ["toggle_gtl", "alt+w", "enter"] {
+        assert!(controls.contains(&(false, shortcut.to_owned())));
+    }
+}
+
+#[tokio::test]
+async fn mobile_seed_respects_an_existing_shortcut_and_a_peer_deletion() {
+    for statement in [
+        "UPDATE terminal_action SET display_name = 'Mobile Alt+W' WHERE display_name = 'Pipe'",
+        "INSERT INTO replica_record (kind, key, version_hlc, version_machine, sync_rev, deleted) \
+         VALUES ('core.terminal_layout', '282464e804f64cf69c39cd940b5c53ae', 5, 'gus', 1, 1)",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let pool =
+            upgraded_database(&directory.path().join("mimux.db"), &[statement.to_owned()]).await;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM terminal_layout WHERE title = 'Mobile') \
+             + (SELECT count(*) FROM terminal_keybar WHERE title = 'Mobile') \
+             + (SELECT count(*) FROM terminal_controls WHERE title = 'Mobile') \
+             + (SELECT count(*) FROM terminal_action WHERE display_name = 'Mobile Enter')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
+    }
+}

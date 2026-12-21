@@ -276,7 +276,18 @@ async fn assert_shared_built_in_placements(
         .command_palette
         .unwrap();
     let mut menu_ids = Vec::new();
-    let mut keybar_ids = Vec::new();
+    let mut keybar_ids = client
+        .get_terminal_action_placements(GetTerminalActionPlacementsRequest {
+            terminal_action_id: action_id,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .placements
+        .unwrap()
+        .placement
+        .unwrap()
+        .terminal_keybar_ids;
     for name in ["work", "personal"] {
         let keybar_id = client
             .create_terminal_keybar(mimux_wire::pb::CreateTerminalKeybarRequest {

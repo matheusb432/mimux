@@ -1,6 +1,6 @@
 # Push a commit from your phone
 
-Review a commit, run Git commands without leaving an agent session, then return to the same conversation. The example uses an Atlas project with one commit waiting on `main`. The colored buttons below are custom shortcuts.
+Review a commit, run Git commands without leaving an agent session, then return to the same conversation. The Atlas project has one commit waiting on `main`. The video uses the Mobile layout and one optional custom button for `git push`.
 
 ## Before you start
 
@@ -36,36 +36,25 @@ If you need to [switch to herdr-core](platform-installation.md#switching-lifecyc
 
 ## Set up the controls
 
-1. Open **Settings → Terminal → Shared actions**. Use **New shared action** for each entry below. Save each action. Edits to an existing action affect the layouts that share it.
+Fresh installations set up with herdr-core start with **Mobile**. To use it for Atlas on an existing installation, open Atlas, tap the gear at the end of the tab row, choose **Project settings → Terminal layout → Mobile** and save the project.
 
-   | Shortcut | Input | Icon |
-   | --- | --- | --- |
-   | Alt + W | Key combination, Alt and W | Violet Notebook Pen |
-   | Ctrl + J | Key combination, Ctrl and J | Arrow Right to Line |
-   | Enter | Key combination, Special keys → Enter, no modifier | Green Badge Check |
-   | push | Direct text, `git push`, **Press Enter after text** | Blue Save |
+With the keyboard hidden, look for the branch icon on the left, the violet notebook on the right and the green check at bottom right. Show the keyboard to see the arrow keys at bottom left and Tab above the keyboard.
 
-   With **Press Enter after text** on, the button immediately submits the command to the foreground program. Leave it off if you want to inspect the command before pressing Enter.
-2. Open Atlas. Tap the gear at the end of the tab row and open **Project settings → Terminal layout → New layout**. Give it a name such as **Atlas**. Choose an existing **Command palette menu** and **Keybar**, then tap **Save** to open the layout editor.
-3. In **Keybar**, choose **Change keybar → New keybar**. Add these actions from left to right, then tap **Save keybar**.
+### Optional push button
 
-   `Alt + W` · `gtl` · `push` · `Ctrl + J` · `Escape` · `Tab` · `Control` · `Alt` · `Home` · `End` · `Paste clipboard`
-4. Open **Controls → Change controls → New arrangement → Arrange controls**. Use **Add control** to place each item and drag it into position.
+To follow the [video](demo/controls.mp4) with a single tap for `git push`, add a shared action. You can also type the command in the scratch shell. Editing a control arrangement changes it for the layouts that use it.
 
-   | Keyboard state | Placement |
-   | --- | --- |
-   | Keyboard hidden | Blue push above gtl on the left, violet Alt + W on the right, green Enter at bottom right |
-   | Keyboard shown | **Arrow keys** at bottom left |
-
-5. Tap **Save both keyboard variants**. Go back to the project settings, confirm the new layout is selected and save the project. Open its terminal. With the keyboard shown, check the keybar above it and the row of arrows. Hide the keyboard and look for the blue save and green check buttons.
-6. Run `claude` in Atlas. Ask it to run `git status -sb` and tell you how many commits are ready to push. Expect one.
+1. Open **Settings → Terminal → Shared actions → New shared action**. Name it **push**, choose **Direct text**, enter `git push` and select the blue Save icon. Turn on **Press Enter after text** to run the command immediately in the foreground program or leave it off to inspect the command first. Save the action.
+2. Open the **Mobile** layout editor, then **Controls → Arrange controls → Keyboard hidden → Add control**. Choose **push**, place it above the branch icon and tap **Save both keyboard variants**.
 
 ## Review and push
+
+Open the Atlas terminal. Run `claude` and ask it to run `git status -sb` and report how many commits are ready to push. Expect one.
 
 1. **Inspect the commit.** Hide the keyboard. Tap the branch icon (**gtl**) and check the commit message and changed files. The controls switch to gtl's own layout. Tap **gtl**, the first key on the tool’s keybar, to return.
 2. **Open a scratch shell.** Tap the purple notebook. The agent keeps its conversation while you work at a separate prompt. Check the directory with `pwd` and the push destination with `git remote get-url --push origin`. Expect the printed Atlas directory and `../atlas.git`. Stop if either differs.
 3. **Try Tab and Enter.** Type `git stat` and tap **Tab** on the keybar. If your shell offers several matches or lacks Git completion, finish typing `git status`. Type `-sb`, adding a space first if completion didn’t. Hide the keyboard and tap the green **Enter**. Expect `## main...origin/main [ahead 1]` with no changed files below it.
-4. **Send the commit.** At an empty shell prompt, check `git push --dry-run` for the expected destination and branch. Stop if it shows unexpected updates or an error. Hide the keyboard and tap the blue save icon once. If automatic Enter is off, press Enter. Look for the successful update ending in `main -> main`.
+4. **Send the commit.** At an empty shell prompt, check `git push --dry-run` for the expected destination and branch. Stop if it shows unexpected updates or an error. Type `git push` and press Enter, or hide the keyboard and tap your blue save icon once. If automatic Enter is off, press Enter. Look for the successful update ending in `main -> main`.
 5. **Use history.** Show the keyboard. Tap **↑** to recall `git push` without running it. Continue tapping **↑** past the dry run until you see `git status -sb`, then press Enter. Expect `## main...origin/main` without `[ahead 1]`.
 6. **Return to the agent.** Tap **Alt + W** on the keybar. Ask the agent to run `git status -sb` again and report whether the branch matches its upstream. If prompted, approve that read. Expect `main` to be up to date with `origin/main`.
 

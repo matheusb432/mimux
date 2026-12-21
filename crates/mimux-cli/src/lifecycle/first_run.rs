@@ -10,16 +10,22 @@ use mimux_wire::first_run::{FILE_EXTENSION, FirstRun};
 use super::require_multiplexer;
 use crate::error::Error;
 
-pub(super) fn choose(database: &Path, non_interactive: bool) -> Result<FirstRun, Error> {
-    let interactive =
-        cfg!(unix) && !non_interactive && io::stdin().is_terminal() && io::stdout().is_terminal();
+pub(super) fn interactive(non_interactive: bool) -> bool {
+    cfg!(unix) && !non_interactive && io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+pub(super) fn choose(database: &Path, interactive: bool) -> Result<FirstRun, Error> {
     if !interactive && let Some(previous) = pending(database)? {
         if let Some(multiplexer) = previous.lifecycle.multiplexer() {
             require_multiplexer(multiplexer)?;
         }
         return Ok(previous);
     }
-    let default = if cfg!(unix) && require_multiplexer(TerminalMultiplexer::Tmux).is_ok() {
+    let tmux = cfg!(unix) && require_multiplexer(TerminalMultiplexer::Tmux).is_ok();
+    let herdr_core = interactive && require_multiplexer(TerminalMultiplexer::HerdrCore).is_ok();
+    let default = if herdr_core {
+        TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::HerdrCore)
+    } else if tmux {
         TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux)
     } else {
         TerminalShellLifecycle::Shell
@@ -32,15 +38,19 @@ pub(super) fn choose(database: &Path, non_interactive: bool) -> Result<FirstRun,
     }
 
     let mut options = vec!["shell"];
-    if default.multiplexer().is_some() {
+    if tmux {
         options.push("tmux");
         eprintln!(
             "Mimux shares your normal tmux server. Existing sessions appear in Mimux, \
              and Mimux sessions appear in `tmux ls`."
         );
     }
-    if require_multiplexer(TerminalMultiplexer::HerdrCore).is_ok() {
+    if herdr_core {
         options.push("herdr-core");
+        eprintln!(
+            "Recommended: herdr-core lets you switch to a scratch shell, Git (gtl) or tasks (pwf) \
+             in the same tab without closing your agent."
+        );
     }
     eprintln!(
         "Plain shells (shell) end when Mimux stops. Agent status, attention push and \
@@ -73,16 +83,33 @@ fn offer_directory() -> Result<Option<ProjectPath>, Error> {
         eprintln!("Cannot read this directory as UTF-8. Add a project after startup.");
         return Ok(None);
     };
-    match ask(&format!(
-        "Add \"{}\" as the first project in Default? [y/N]",
+    if confirm(&format!(
+        "Add \"{}\" as the first project in Default?",
         path.to_string_lossy().escape_debug()
-    ))?
-    .as_str()
-    {
-        "y" | "yes" => ProjectPath::try_new(path)
+    ))? {
+        ProjectPath::try_new(path)
             .map(Some)
-            .map_err(|error| Error::InvalidInvocation(error.to_string())),
-        "" | "n" | "no" => Ok(None),
+            .map_err(|error| Error::InvalidInvocation(error.to_string()))
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn offer_tmux_bindings() -> Result<bool, Error> {
+    confirm(
+        "Add Alt+w (scratch shell) and Ctrl+Q (quit Claude Code or Codex) to your shared tmux configuration?",
+    )
+}
+
+fn confirm(prompt: &str) -> Result<bool, Error> {
+    confirmation(&ask(&format!("{prompt} [y/N]"))?)
+}
+
+fn confirmation(answer: &str) -> Result<bool, Error> {
+    match answer {
+        "y" | "yes" => Ok(true),
+        "" | "n" | "no" => Ok(false),
         _ => Err(Error::InvalidInvocation("answer yes or no".to_owned())),
     }
 }
@@ -133,4 +160,18 @@ pub(super) fn save(database: &Path, choices: &FirstRun) -> Result<(), Error> {
             path.display()
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_tmux_configuration_requires_an_explicit_yes() {
+        assert!(!confirmation("").unwrap());
+        assert!(!confirmation("n").unwrap());
+        assert!(confirmation("y").unwrap());
+        assert!(confirmation("yes").unwrap());
+        assert!(confirmation("maybe").is_err());
+    }
 }

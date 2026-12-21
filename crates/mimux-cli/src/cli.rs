@@ -56,8 +56,7 @@ pub enum Command {
     Gui(crate::gui::Arguments),
     /// Manage terminal sessions, actions, layouts, and controls.
     Terminal(crate::terminal::TerminalArgs),
-    /// Print optional tmux bindings for Mimux's keys and marks, and open links Ctrl+clicked in
-    /// tmux.
+    /// Install or print optional tmux bindings and open links Ctrl+clicked in tmux.
     #[cfg(unix)]
     Tmux(crate::tmux::Arguments),
     /// Record and report this machine's tmux, session, mimux, and system resource usage, and read
@@ -165,8 +164,8 @@ pub struct TailscaleActionArgs {
 
 #[derive(Debug, Args)]
 pub struct SetupArgs {
-    /// Skip first-run questions. Use tmux when available on Unix, otherwise plain shells.
-    /// Leave the new Default profile empty.
+    /// Skip questions and leave tmux configuration unchanged. On first setup, use tmux
+    /// when available on Unix, otherwise plain shells. Leave the new Default profile empty.
     #[arg(long)]
     pub non_interactive: bool,
     /// Name this machine, as `remote.name` in the configuration. Without it, a configured name

@@ -228,18 +228,19 @@ fn a_configured_command_that_opens_through_the_setting_again_stops_at_the_depth_
 
 /// A tmux server of its own on a socket in a temporary folder, without the user's configuration.
 struct PrivateTmux {
-    _directory: tempfile::TempDir,
+    home: tempfile::TempDir,
     socket: PathBuf,
 }
 
 impl PrivateTmux {
+    fn new() -> TestResult<Self> {
+        let home = tempfile::tempdir()?;
+        let socket = home.path().join("socket");
+        Ok(Self { home, socket })
+    }
+
     fn start() -> TestResult<Option<Self>> {
-        let directory = tempfile::tempdir()?;
-        let socket = directory.path().join("socket");
-        let tmux = Self {
-            _directory: directory,
-            socket,
-        };
+        let tmux = Self::new()?;
         match tmux.run(&[
             "-f",
             "/dev/null",
@@ -256,10 +257,20 @@ impl PrivateTmux {
         }
     }
 
-    fn run(&self, arguments: &[&str]) -> std::io::Result<Output> {
-        Command::new("tmux")
-            .env_remove("TMUX")
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("SHELL", "/bin/sh")
+            .env("HOME", self.home.path())
+            .env("LC_ALL", "C.UTF-8")
+            .env("TMUX_TMPDIR", self.home.path());
+        command
+    }
+
+    fn run(&self, arguments: &[&str]) -> std::io::Result<Output> {
+        self.command("tmux")
             .arg("-S")
             .arg(&self.socket)
             .args(arguments)
@@ -331,6 +342,89 @@ fn the_printed_bindings_load_into_tmux() -> TestResult {
             "#{E:status-left}"
         ])?
         .contains("✏ scratch"),
+    );
+    Ok(())
+}
+
+#[test]
+fn install_keeps_existing_tmux_bindings_and_sources_the_keys_once() -> TestResult {
+    let Some(tmux) = PrivateTmux::start()? else {
+        return Ok(());
+    };
+    let fixture = OpenLinkFixture::new()?;
+    let config = fixture.root.join("home/config/tmux/tmux.conf");
+    fs::create_dir_all(fixture.root.join("home/config/tmux"))?;
+    fs::write(&config, "bind -n M-w display-message mine")?;
+    tmux.stdout(&[
+        "source-file",
+        config.to_str().ok_or("temporary path is not UTF-8")?,
+    ])?;
+
+    let install = || -> TestResult<String> {
+        let output = fixture
+            .command()
+            .env("PATH", std::env::var_os("PATH").ok_or("missing PATH")?)
+            .env("TMUX", format!("{},0,0", tmux.socket.display()))
+            .env("XDG_CONFIG_HOME", fixture.root.join("home/config"))
+            .args(["tmux", "install"])
+            .output()?;
+        assert_success(&output);
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    assert!(install()?.contains("M-w"));
+    let installed = fs::read_to_string(&config)?;
+    assert!(installed.starts_with("bind -n M-w display-message mine\n"));
+    install()?;
+    assert_eq!(fs::read_to_string(&config)?, installed);
+    assert!(
+        tmux.stdout(&["list-keys", "-T", "root", "M-w"])?
+            .contains("mine")
+    );
+    assert!(
+        tmux.stdout(&["list-keys", "-T", "root", "C-q"])?
+            .contains("send-keys C-c")
+    );
+    tmux.stdout(&["unbind", "-n", "C-q"])?;
+    tmux.stdout(&[
+        "source-file",
+        config.to_str().ok_or("temporary path is not UTF-8")?,
+    ])?;
+    assert!(
+        tmux.stdout(&["list-keys", "-T", "root", "C-q"])?
+            .contains("send-keys C-c")
+    );
+    Ok(())
+}
+
+#[test]
+fn installation_before_the_first_tmux_session_loads_the_keys_at_startup() -> TestResult {
+    let tmux = PrivateTmux::new()?;
+    match tmux.command("tmux").arg("-V").output() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        output => assert_success(&output?),
+    }
+    let result = tmux
+        .command(env!("CARGO_BIN_EXE_mimux-cli"))
+        .args(["tmux", "install"])
+        .output()?;
+    assert_success(&result);
+    assert!(
+        !tmux
+            .command("tmux")
+            .arg("list-sessions")
+            .output()?
+            .status
+            .success()
+    );
+    let startup = tmux.run(&["new-session", "-d", "sleep 30"])?;
+    assert_success(&startup);
+    assert!(
+        tmux.stdout(&["list-keys", "-T", "root", "M-w"])?
+            .contains("display-popup")
+    );
+    assert!(
+        tmux.stdout(&["list-keys", "-T", "root", "C-q"])?
+            .contains("send-keys C-c")
     );
     Ok(())
 }

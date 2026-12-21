@@ -104,9 +104,10 @@ fn interactive_setup_adds_the_chosen_directory_once_and_keeps_later_edits() -> T
     let id = result_id(&active)?;
     fixture.api_success(port, &["profile", "projects", "remove", &id, "MPRJ"])?;
     drop(server);
-    let repeated = setup_in_terminal(&fixture, &directory, "\x04")?;
+    let repeated = setup_in_terminal(&fixture, &directory, "yes\n\x04")?;
     assert!(repeated.status.success(), "{}", stderr(&repeated));
-    assert!(repeated.stderr.is_empty(), "{}", stderr(&repeated));
+    let tmux = fs::read_to_string(fixture.xdg_config_home.join("tmux/tmux.conf"))?;
+    assert!(tmux.contains("mimux-keys.conf"), "{tmux}");
     let server = fixture.start_server()?;
     let settings = fixture.api_json(server.port, &["settings", "get"])?;
     assert_eq!(settings["active_terminal_shell_lifecycle"], "tmux");
@@ -117,11 +118,21 @@ fn interactive_setup_adds_the_chosen_directory_once_and_keeps_later_edits() -> T
 }
 
 #[test]
-fn interactive_setup_accepts_the_default_or_herdr_core_and_can_skip_the_project() -> TestResult {
-    for (answers, lifecycle) in [("\n\n", "tmux"), ("herdr-core\nn\n", "herdr-core")] {
+fn interactive_setup_prefers_herdr_core_and_can_choose_tmux_without_bindings() -> TestResult {
+    for (answers, has_hc, lifecycle) in [
+        ("\n\n\x04", true, "herdr-core"),
+        ("tmux\nn\nn\n\x04", true, "tmux"),
+        ("\n\n\n\x04", false, "tmux"),
+    ] {
         let fixture = first_run_fixture()?;
+        if !has_hc {
+            fixture.write_executable("hc", "#!/bin/sh\nexit 64\n")?;
+        }
         let setup = setup_in_terminal(&fixture, &fixture.home, answers)?;
         assert!(setup.status.success(), "{}", stderr(&setup));
+        assert_eq!(stderr(&setup).contains("Alt+w"), lifecycle == "tmux");
+        assert!(!fixture.home.join(".tmux.conf").exists());
+        assert!(!fixture.xdg_config_home.join("tmux/tmux.conf").exists());
         let server = fixture.start_server()?;
         let settings = fixture.api_json(server.port, &["settings", "get"])?;
         assert_eq!(settings["active_terminal_shell_lifecycle"], lifecycle);

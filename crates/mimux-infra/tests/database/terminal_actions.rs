@@ -49,6 +49,9 @@ async fn initial_schema_seeds_fixed_action_kinds_and_reusable_chords() {
             ("gtl refresh".into(), "r".into(), None),
             ("gtl projects".into(), "P".into(), None),
             ("gtl overview".into(), "D".into(), None),
+            ("Mobile Alt+W".into(), "w".into(), Some("alt".into())),
+            ("Mobile Ctrl+J".into(), "j".into(), Some("control".into())),
+            ("Mobile Enter".into(), "enter".into(), None),
         ]
     );
 }

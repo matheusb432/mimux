@@ -58,6 +58,8 @@ The migration preserves the replica version of each keybar, menu, and arrangemen
 
 ## Layouts and floating controls
 
+[The Mobile layout](../../phone-controls.md#set-up-the-controls) is seeded by the [mobile layout migration](../../../crates/mimux-migrator/migrations/0031_mobile_terminal_layout.sql). [First start](../../../crates/mimux-server/src/process_root/first_run.rs) selects it for a fresh herdr-core setup. Upgrades preserve the current layout selection.
+
 [Layout state](../../../crates/mimux-browser/src/views/terminal/terminal_layouts.rs) and [the workspace](../../../crates/mimux-browser/src/views/terminal/terminal_layouts/layout_workspace.rs) own contextual editing.
 Profile and project dialogs select or create a layout without leaving the parent draft; saving the parent assigns it.
 The named setup chooser changes only the selected layout's keybar, menu, or controls reference.

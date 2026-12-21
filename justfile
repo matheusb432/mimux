@@ -475,7 +475,7 @@ update *args:
     mimux="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mimux"
     server_running=
     if "$mimux" status >/dev/null 2>&1; then
-        "$mimux" setup
+        "$mimux" setup --non-interactive
         "$mimux" up
         # The service manager reports the server started before it answers on its socket, which
         # delivery uses.
@@ -580,7 +580,7 @@ e2e-local-app adapter='':
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium webkit
     @for browser in chromium webkit; do MIMUX_LOCAL_APP_ADAPTER="${1:-${MIMUX_LOCAL_APP_ADAPTER:-}}" MIMUX_BROWSER="$browser" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin local_app_check || exit 1; done
 
-# Check the phone app's pwf tab in headless Chromium against stand-in pwf and git-tools: opening, returning, and the controls following pwf.
+# Check the phone's pwf, Git and scratch controls in headless Chromium with a private herdr-core.
 [group('quality')]
 e2e-tool-companions:
     @just build

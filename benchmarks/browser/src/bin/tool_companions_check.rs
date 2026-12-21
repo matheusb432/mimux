@@ -1,4 +1,4 @@
-//! Checks the phone app's pwf companion in headless Chromium against an isolated server whose
+//! Checks the phone app's companions in headless Chromium against an isolated server whose
 //! project `work` runs on a private herdr-core with stand-ins for pwf and git-tools, and whose own
 //! layout is the seeded gtl layout, so the controls change visibly when pwf's layout replaces it.
 //!
@@ -10,6 +10,7 @@
 //! After a reload the tab shows its session, and the action starts pwf again; clearing pwf's
 //! layout in the layouts screen's Tools dialog, on a second page, gives the shown pwf the
 //! project's layout, and choosing pwf's layout again restores it.
+//! The seeded Mobile layout then opens Git and the scratch shell and returns to the same tab.
 //!
 //! `just e2e-tool-companions` builds the debug application and runs it; a failure leaves a
 //! screenshot, the page's accessibility tree, and the server log under
@@ -97,7 +98,7 @@ async fn main() -> Result<()> {
     outcome?;
     closed?;
     println!(
-        "the pwf companion showed, returned, and swapped controls in {:.1?}",
+        "the pwf, Git and scratch companions showed and returned in {:.1?}",
         started.elapsed()
     );
     Ok(())
@@ -188,6 +189,7 @@ impl Check<'_> {
                 .all(|arguments| arguments == &["tui", PROJECT_ID]),
             "pwf started on the project"
         );
+        self.mobile_shortcuts_return_to_the_session().await?;
 
         let errors = page_errors.lock().clone();
         ensure!(errors.is_empty(), "the page threw: {errors:?}");
@@ -287,6 +289,42 @@ impl Check<'_> {
             .context("choosing pwf's layout again shows it while pwf shows")?;
         layouts.close().await?;
         Ok(())
+    }
+
+    async fn mobile_shortcuts_return_to_the_session(&self) -> Result<()> {
+        show_layout_in_project(self.server, "Mobile").await?;
+        self.page.reload(None).await?;
+        let controls = self.page.locator(".terminal-controls-overlay");
+        let scratch = controls.get_by_role(AriaRole::Button, Some(named("Mobile Alt+W")));
+        expect(scratch.clone()).to_be_visible().await?;
+
+        controls
+            .get_by_role(AriaRole::Button, Some(named("gtl")))
+            .click(None)
+            .await?;
+        expect(self.companion_mark())
+            .with_timeout(SWAP_TIMEOUT)
+            .to_have_text("gtl")
+            .await
+            .context("Mobile opens Git in the same tab")?;
+        expect(self.keybar_button("gtl"))
+            .to_have_attribute("aria-pressed", "true")
+            .await?;
+        self.keybar_button("gtl").click(None).await?;
+        expect(self.companion_mark()).to_have_count(0).await?;
+
+        scratch.click(None).await?;
+        expect(self.companion_mark())
+            .with_timeout(SWAP_TIMEOUT)
+            .to_contain_text("scratch")
+            .await
+            .context("Mobile Alt+W opens the scratch shell")?;
+        self.keybar_button("Mobile Alt+W").click(None).await?;
+        expect(self.companion_mark())
+            .to_have_count(0)
+            .await
+            .context("Mobile Alt+W returns to the session")?;
+        self.expect_workspace_url(SECOND_TAB_PATH).await
     }
 
     /// Activates the command palette's action named `name`.

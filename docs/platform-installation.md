@@ -48,9 +48,9 @@ Setup leaves autostart disabled. Enable or disable it explicitly with `mimux aut
 
 On a new Linux or macOS installation, run `mimux setup` in a terminal from the folder you want to work in. It asks what should run your terminals.
 
-- Press Enter for `tmux` when installed. Mimux uses your normal tmux server, so your existing sessions appear in Mimux and Mimux sessions appear in `tmux ls`.
-- Choose `herdr-core` when its `hc` command is available. Like tmux, it keeps sessions running across server restarts and supports mimux-gui, agent status and attention push.
-- Choose `shell` for plain shells that end with the server. This is the default when tmux is unavailable. See [Switching lifecycles](#switching-lifecycles) to change it later.
+- Press Enter for **herdr-core** when `hc` is available. You can open a scratch shell, Git or tasks in the same tab and return to the running program. New installations using herdr-core start with the [Mobile controls](phone-controls.md#set-up-the-controls).
+- Choose **tmux** to share your normal tmux server. Your existing sessions appear in Mimux and Mimux sessions appear in `tmux ls`. Setup offers [two optional shortcuts](#tmux-bindings). This is the default when tmux is available and `hc` is missing.
+- Choose **shell** for plain shells that end with the server. This is the default when neither multiplexer is available. See [Switching lifecycles](#switching-lifecycles) to change it later.
 
 Setup then offers to add the current folder as your first project. Type `yes` to include it or press Enter to skip it. Run `mimux up` to start the service. On that first start, Mimux saves the terminal choice and creates and activates the `Default` profile with the project if you accepted it.
 
@@ -66,8 +66,11 @@ To move running work from a tmux session to herdr-core, either run `tmux attach 
 
 ## tmux bindings
 
-tmux sessions run with tmux's own configuration, so Mimux applies no key bindings to them.
-`mimux tmux config` prints optional bindings that give them the keys and marks Mimux's clients describe, which [the command](../crates/mimux-cli/src/tmux.rs) owns:
+Answer yes to the shortcuts prompt in `mimux setup` or run `mimux tmux install` later to add Alt+w and Ctrl+Q. These bindings apply to the shared tmux server, including sessions opened outside Mimux. They keep existing bindings and leave the mouse and status line settings alone.
+
+The installer adds a `source-file` line for `mimux-keys.conf` to your tmux configuration and loads the shortcuts into a running server. Remove that line to stop loading them on future server starts.
+
+For mouse shortcuts and a scratch indicator as well, `mimux tmux config` prints a complete configuration you can inspect and load manually. It sets the following bindings and options.
 
 - Ctrl+click opens the link or path under the pointer on this machine through `mimux tmux open-link`, as mimux-gui's [link opener](gui/input.md#paths-in-the-terminal) opens one, and Ctrl+Shift+click swaps the clicked pane with the active one; the file turns on tmux's mouse support, which both need.
 - Ctrl+Q quits the Claude Code or Codex agent in the foreground of the pane, as on [herdr-core tabs](agents/terminal/tabs.md), and reaches any other program unchanged.

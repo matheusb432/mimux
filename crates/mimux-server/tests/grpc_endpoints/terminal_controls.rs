@@ -110,15 +110,15 @@ async fn controls_survive_restart_and_layout_references_protect_deletion() {
     let mut client = TerminalActionServiceClient::new(connect(server.port()).await);
     let initial = catalog(&mut client).await;
     let seeded = Some((&TerminalControlVariants::default()).into());
-    let mut titled: Vec<_> = initial
-        .iter()
-        .map(|controls| (controls.title.as_str(), &controls.variants))
-        .collect();
-    titled.sort_unstable_by_key(|(title, _)| *title);
-    assert_eq!(
-        titled,
-        [("Default", &seeded), ("gtl", &seeded), ("pwf", &seeded)]
-    );
+    for title in ["Default", "gtl", "pwf", "Mobile"] {
+        let controls = initial.iter().find(|entry| entry.title == title).unwrap();
+        if title == "Mobile" {
+            assert!(controls.variants.is_some());
+            assert_ne!(controls.variants, seeded);
+        } else {
+            assert_eq!(controls.variants, seeded);
+        }
+    }
     let variants = arrangement();
     let id = client
         .create_terminal_controls(pb::CreateTerminalControlsRequest {

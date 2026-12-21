@@ -105,9 +105,8 @@ async fn navigation_controls_upgrade_preserves_layouts_and_action_appearance() {
     assert_eq!(&controls_after[..controls_before.len()], &controls_before);
     assert_eq!(
         controls_after.len(),
-        controls_before.len() + 4 + 2 + 20,
-        "session navigation's three controls, the tasks toggle's, the two tool toggles', and the \
-         tools' twenty key actions'"
+        controls_before.len() + 4 + 2 + 20 + 3,
+        "navigation and task controls, tool toggles, tool keys and Mobile shortcuts"
     );
     let appearance: (String, String, String) = sqlx::query_as("SELECT a.display_name, a.icon_id, a.color_override FROM terminal_action a JOIN terminal_action_built_in b USING (terminal_action_id) WHERE b.built_in_action = 'escape'")
         .fetch_one(&pool).await.unwrap();

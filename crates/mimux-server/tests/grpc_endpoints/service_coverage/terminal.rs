@@ -152,8 +152,8 @@ async fn terminal_service_rpcs_manage_actions_palettes_and_sessions_and_rest_is_
         .unwrap();
     assert_eq!(
         placement_context.keybars.len(),
-        3,
-        "the fallback's keybar and each tool's"
+        4,
+        "Default, Mobile and the two tool keybars"
     );
     assert_eq!(
         placement_context

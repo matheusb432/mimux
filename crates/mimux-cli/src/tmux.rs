@@ -1,6 +1,8 @@
 //! `mimux tmux`: the tmux bindings that give tmux sessions the keys and marks Mimux's clients
 //! describe, and `open-link`, which their Ctrl+click binding runs.
 
+pub(crate) mod install;
+
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -35,6 +37,8 @@ enum TmuxCommand {
     /// configuration: Ctrl+click opens links and paths, Ctrl+Shift+click swaps panes, Ctrl+Q quits
     /// a coding agent, Alt+w toggles a scratch popup, and the status line marks scratch sessions.
     Config,
+    /// Install Alt+w and Ctrl+Q in tmux, keeping existing bindings.
+    Install,
     /// Open the link or path a Ctrl+click in a tmux pane names, as mimux-gui opens one: through
     /// the command `gui.open_link` names in Mimux's configuration, which receives these options,
     /// else through the platform's opener. The bindings `config` prints run it. An opener still
@@ -87,6 +91,10 @@ impl PaneFolder {
 
 pub(crate) async fn run(arguments: Arguments) -> Result<Outcome, Error> {
     match arguments.command {
+        TmuxCommand::Install => {
+            crate::lifecycle::require_multiplexer(mimux_models::TerminalMultiplexer::Tmux)?;
+            install::install().map(Outcome::success)
+        }
         TmuxCommand::Config => {
             let mimux = std::env::current_exe().map_err(|error| {
                 Error::Unexpected(format!("locating the mimux executable failed: {error}"))
@@ -161,6 +169,10 @@ const QUIT_AGENT_BLOCK: &str = r#"{
   }
 }"#;
 
+const SCRATCH_COMMAND: &str = r##"if-shell -F "#{m:scratch-*,#{session_name}}" detach-client {
+  run-shell -C "display-popup -w 100% -h 100% -d \"#{q:pane_current_path}\" -E tmux new-session -A -s \"scratch-#{q:session_name}\""
+}"##;
+
 /// tmux's configuration lines for Mimux's keys and marks, whose Ctrl+click binding runs `mimux`.
 fn tmux_bindings(mimux: &Path) -> Result<String, Error> {
     let mimux = mimux.to_str().ok_or_else(|| {
@@ -196,9 +208,7 @@ bind -n C-Q {QUIT_AGENT_BLOCK}
 
 # Alt+w shows the session's scratch, the session scratch-<session>, in a popup over the window,
 # started in the pane's folder; Alt+w in the popup hides it and leaves the scratch running.
-bind -n M-w if-shell -F "#{{m:scratch-*,#{{session_name}}}}" detach-client {{
-  run-shell -C "display-popup -w 100% -h 100% -d \"#{{q:pane_current_path}}\" -E tmux new-session -A -s \"scratch-#{{q:session_name}}\""
-}}
+bind -n M-w {SCRATCH_COMMAND}
 
 # The status line marks a scratch session with a pencil and `scratch`; a status-left of your own
 # keeps the mark with #{{E:@mimux-scratch-mark}}.

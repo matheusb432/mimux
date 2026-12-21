@@ -34,6 +34,24 @@ const SERVER_FILE_NAME: &str = "mimux-server.exe";
 #[cfg(not(windows))]
 const SERVER_FILE_NAME: &str = SERVER_BINARY;
 
+async fn prepare_setup(
+    database: &Path,
+    interactive: bool,
+) -> Result<(SetupSettings, Option<mimux_wire::first_run::FirstRun>), Error> {
+    if let Some(settings) = setup_settings(database).await? {
+        if let Some(multiplexer) = settings.multiplexer {
+            require_multiplexer(multiplexer)?;
+        }
+        return Ok((settings, None));
+    }
+    let choices = first_run::choose(database, interactive)?;
+    let settings = SetupSettings {
+        multiplexer: choices.lifecycle.multiplexer(),
+        autostart_enabled: false,
+    };
+    Ok((settings, Some(choices)))
+}
+
 pub async fn setup(
     port: ConfiguredServerPort,
     configuration: &mut UserConfig,
@@ -44,18 +62,13 @@ pub async fn setup(
     runtime.validate()?;
     let machine_name = crate::machine_name::choose_for(configuration, requested_name)?;
     let database_path = database_path()?;
-    let (autostart_enabled, first_run) = match setup_settings(&database_path).await? {
-        Some(settings) => {
-            if let Some(multiplexer) = settings.multiplexer {
-                require_multiplexer(multiplexer)?;
-            }
-            (settings.autostart_enabled, None)
-        }
-        None => (
-            false,
-            Some(first_run::choose(&database_path, non_interactive)?),
-        ),
-    };
+    let interactive = first_run::interactive(non_interactive);
+    let (settings, first_run) = prepare_setup(&database_path, interactive).await?;
+    #[cfg(unix)]
+    let install_bindings = interactive
+        && settings.multiplexer == Some(TerminalMultiplexer::Tmux)
+        && first_run::offer_tmux_bindings()?;
+    let autostart_enabled = settings.autostart_enabled;
 
     let service = MimuxService::new(&runtime.server, port.get());
     let status = MimuxService::status().map_err(|error| native_service_error(&error))?;
@@ -65,10 +78,10 @@ pub async fn setup(
 
     configuration.save_server_port(port)?;
     crate::machine_name::save(configuration, &machine_name)?;
-    let mut initial = String::new();
+    let mut setup_report = String::new();
     if let Some(choices) = first_run {
         first_run::save(&database_path, &choices)?;
-        initial = format!(
+        setup_report = format!(
             "First start: {} terminals, Default profile\n",
             choices.lifecycle.as_str()
         );
@@ -80,6 +93,17 @@ pub async fn setup(
         .register(autostart_enabled)
         .map_err(|error| native_service_error(&error))?;
 
+    #[cfg(unix)]
+    if install_bindings {
+        match crate::tmux::install::install() {
+            Ok(report) => {
+                setup_report.push_str(&report);
+                setup_report.push('\n');
+            }
+            Err(error) => eprintln!("Could not install the optional tmux bindings: {error}"),
+        }
+    }
+
     let autostart = if autostart_enabled {
         "enabled"
     } else {
@@ -87,7 +111,7 @@ pub async fn setup(
     };
 
     Ok(Outcome::success(format!(
-        "Mimux setup complete.\nConfiguration: {}\n{machine_name}\n{initial}Service: registered and stopped\nAutostart: {autostart}\nNext: mimux up",
+        "Mimux setup complete.\nConfiguration: {}\n{machine_name}\n{setup_report}Service: registered and stopped\nAutostart: {autostart}\nNext: mimux up",
         configuration.path().display(),
     )))
 }
