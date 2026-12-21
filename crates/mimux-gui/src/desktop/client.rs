@@ -20,9 +20,11 @@ use mimux_models::{
 };
 use mimux_wire::{DecodeModelError, pb};
 
+use super::task_picker::server_failure;
 use crate::{
     desktop_clock::desktop_clock,
     pane_folder::{ShownTerminal, shown_pane_folder},
+    sentence::capitalized,
     server_access::ServerAccess,
     window_shell::{
         ScratchFolder,
@@ -164,7 +166,7 @@ impl DesktopClient for RpcDesktopClient {
                 host: session.host().map(ToString::to_string),
             }))
             .await
-            .map_err(session_start_failure)?;
+            .map_err(|status| session_start_failure(&status, session.host()))?;
         Ok(())
     }
 
@@ -392,10 +394,11 @@ impl RpcDesktopClient {
                      in the home folder"
                 );
                 self.request_scratch_session(scratch_request(base, host, None))
-                    .await?
+                    .await
             }
-            (started, _) => started?,
-        };
+            (started, _) => started,
+        }
+        .map_err(|error| SessionStartError::new(error, host))?;
         Ok(match host {
             Some(host) => HostSession::remote(host.clone(), session_name),
             None => HostSession::local(session_name),
@@ -428,7 +431,8 @@ impl RpcDesktopClient {
     ) -> anyhow::Result<SessionName> {
         Ok(self
             .request_scratch_session(scratch_request(base, None, Some(directory)))
-            .await?)
+            .await
+            .map_err(|error| SessionStartError::new(error, None))?)
     }
 
     async fn request_scratch_session(
@@ -782,7 +786,7 @@ fn scratch_command_error(status: tonic::Status) -> ScratchCommandError {
             session,
             source: error,
         },
-        None => ScratchCommandError::Failed(error.into()),
+        None => ScratchCommandError::Failed(SessionStartError::new(error, None).into()),
     }
 }
 
@@ -802,8 +806,8 @@ fn conflict_or_rpc_error(
 
 /// Why the server did not start a session, in the window's words for a box without the
 /// project's checkout.
-fn session_start_failure(status: tonic::Status) -> anyhow::Error {
-    let error = RpcError::from_status(&status);
+fn session_start_failure(status: &tonic::Status, host: Option<&RemoteHost>) -> anyhow::Error {
+    let error = RpcError::from_status(status);
     let refused = error
         .detail()
         .filter(|_| error.reason() == Some(pb::ErrorReason::ProjectCheckoutMissing))
@@ -816,7 +820,41 @@ fn session_start_failure(status: tonic::Status) -> anyhow::Error {
         Some((project, host)) => {
             anyhow::anyhow!(project_checkout_missing_message(&project, host.as_ref()))
         }
-        None => status.into(),
+        None => SessionStartError::new(error, host).into(),
+    }
+}
+
+/// Why the server did not start a session, as the window says it: the server's own message, with
+/// what to run when this machine's setup is at fault.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct SessionStartError {
+    message: String,
+    rpc: RpcError,
+}
+
+impl SessionStartError {
+    pub(crate) fn new(rpc: RpcError, host: Option<&RemoteHost>) -> Self {
+        let failure = server_failure(&rpc);
+        let setup_failed = matches!(
+            rpc.reason(),
+            Some(pb::ErrorReason::TerminalUnavailable | pb::ErrorReason::Unexpected)
+        );
+        Self {
+            message: if setup_failed && host.is_none() {
+                format!(
+                    "{}. Run `mimux doctor` to check your setup.",
+                    capitalized(failure.trim_end_matches('.'))
+                )
+            } else {
+                failure
+            },
+            rpc,
+        }
+    }
+
+    pub(crate) const fn code(&self) -> tonic::Code {
+        self.rpc.code()
     }
 }
 
@@ -842,14 +880,46 @@ mod tests {
             .into(),
         );
         assert_eq!(
-            session_start_failure(refused).to_string(),
+            session_start_failure(&refused, None).to_string(),
             "gus has no checkout of ACME, so the session wasn't created"
         );
-        let unavailable = tonic::Status::unavailable("terminal session could not be started");
+    }
+
+    #[test]
+    fn a_session_this_machine_could_not_start_says_what_to_run_next() {
+        let failed = |reason: pb::ErrorReason| {
+            tonic::Status::with_details(
+                tonic::Code::Unavailable,
+                "terminal session could not be started",
+                pb::ErrorDetail {
+                    reason: reason.into(),
+                    ..pb::ErrorDetail::default()
+                }
+                .encode_to_vec()
+                .into(),
+            )
+        };
+        let unavailable = failed(pb::ErrorReason::TerminalUnavailable);
+        let error = session_start_failure(&unavailable, None);
+        assert_eq!(
+            format!("{error:#}"),
+            "Terminal session could not be started. Run `mimux doctor` to check your setup."
+        );
         assert!(
-            session_start_failure(unavailable)
-                .to_string()
-                .contains("terminal session could not be started")
+            crate::server_access::can_retry(&error),
+            "a quake that starts while its server restarts waits for it"
+        );
+
+        let laptop = RemoteHost::try_new("laptop".to_owned()).unwrap();
+        assert_eq!(
+            session_start_failure(&unavailable, Some(&laptop)).to_string(),
+            "terminal session could not be started",
+            "this machine's setup is not at fault"
+        );
+        let locked = failed(pb::ErrorReason::DeviceLocked);
+        assert_eq!(
+            session_start_failure(&locked, None).to_string(),
+            "terminal session could not be started"
         );
     }
 

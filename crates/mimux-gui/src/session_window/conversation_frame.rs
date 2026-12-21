@@ -75,12 +75,13 @@ impl ConversationFrame {
     }
 
     /// Names the conversation and why a summon failed, and hides the window once the conversation
-    /// it showed ended, unless the window is closing.
+    /// it showed ended, unless the window says why something failed or is closing.
     pub(super) fn show(&self, view: &WindowView, frame: &ConversationView) {
         self.header.show(&frame.label, &frame.activity);
         self.notice.show(&frame.notice);
         if self.had_conversation.replace(frame.has_conversation)
             && !frame.has_conversation
+            && !frame.notice.failure
             && !view.closing
         {
             eprintln!("hiding the window once its conversation ended");

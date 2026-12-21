@@ -288,6 +288,43 @@ async fn an_ended_conversation_is_forgotten_and_the_next_summon_starts_a_fresh_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_whose_launcher_is_not_installed_says_so_until_the_next_summon() {
+    let mut fixture = start().await;
+    let configuration = fixture.configuration.path().join("config.toml");
+    let launcher = "claude-not-installed";
+    std::fs::write(&configuration, format!("[ask]\nlauncher = '{launcher}'\n")).unwrap();
+    fixture
+        .window
+        .shell
+        .summon(Some(viewed("alpha", Some("ALP"))));
+    wait_for_conversation(&mut fixture, "ask-alpha", "ask · alpha").await;
+    fixture.set_running("ask-alpha", false);
+    support::desktop::type_into(&fixture.window.shell, "ask-alpha", "exit\n");
+    // The window hides once its last tab leaves, unless it already says why.
+    fixture
+        .window
+        .until("closed the ended conversation", |shell| {
+            let message = &shell.status().message;
+            assert!(!keys(shell).is_empty() || message.starts_with("Ask needs Claude Code."));
+            keys(shell).is_empty() && message.contains(launcher)
+        })
+        .await;
+
+    std::fs::write(&configuration, "[ask]\nlauncher = 'sh'\n").unwrap();
+    fixture
+        .window
+        .shell
+        .summon(Some(viewed("alpha", Some("ALP"))));
+    wait_for_conversation(&mut fixture, "ask-alpha", "ask · alpha").await;
+    fixture
+        .window
+        .until("stopped asking for Claude Code", |shell| {
+            shell.status().message.is_empty()
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn each_conversation_start_restores_the_ask_home() {
     let mut fixture = start().await;
     let home = fixture.ask_home();

@@ -542,20 +542,20 @@ impl QuakeTask {
         folder: &ScratchFolder,
     ) -> anyhow::Result<HostSession> {
         self.sessions.ensure_room()?;
-        let session = self
+        let started = self
             .client
             .start_scratch_session(&self.base, host, folder)
-            .await
-            .with_context(|| match (host, folder) {
-                (Some(host), ScratchFolder::Chosen(directory)) => {
-                    format!("starting a session in {directory} on {host}")
-                }
-                (Some(host), _) => format!("starting a session on {host}"),
-                (None, ScratchFolder::Chosen(directory)) => {
-                    format!("starting a session in {directory}")
-                }
-                (None, _) => "starting a session on this machine".to_owned(),
-            })?;
+            .await;
+        let session = match (host, folder) {
+            (Some(host), ScratchFolder::Chosen(directory)) => {
+                started.with_context(|| format!("starting a session in {directory} on {host}"))
+            }
+            (Some(host), _) => started.with_context(|| format!("starting a session on {host}")),
+            (None, ScratchFolder::Chosen(directory)) => {
+                started.with_context(|| format!("starting a session in {directory}"))
+            }
+            (None, _) => started,
+        }?;
         // A new session took a name whose remembered startup session ended.
         if session.host().is_none() {
             self.startup_scratch.forget_session(session.name());

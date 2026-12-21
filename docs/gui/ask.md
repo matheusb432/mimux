@@ -21,6 +21,7 @@ The first time, Claude Code asks whether you trust the Ask folder, with "No, exi
 
 Ask tells Claude Code which project and session you came from, so "this session" means the tab you were looking at. It updates that with your next prompt after you switch tabs.
 Exiting Claude Code ends the conversation, and the next summon starts a fresh one.
+If Claude Code is not on your `PATH`, the window stays open and says so. Install it, then open Ask again.
 
 Conversations appear in the [Agents sidebar](agents.md) like any other agent. They run in sessions named `ask`, or `ask-‹session›` for a project.
 Ask has no tabs, palette, or sidebar. Ctrl+Comma opens its [Appearance panel](configuration.md#appearance-panel).

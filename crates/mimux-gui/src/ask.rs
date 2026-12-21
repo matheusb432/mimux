@@ -29,7 +29,7 @@ use mimux_application::ghostty::{
 use mimux_client::local_server::ask::{AskSettingsReadError, read_ask_settings};
 use mimux_models::{
     HostSession, ProjectPath, ScratchSessionBase, SessionName, TerminalTabTitleMode,
-    ask::{AskConversation, AskLaunchCommand, AskSettings},
+    ask::{AskConversation, AskLaunchCommand, AskLauncher, AskSettings},
     connections::ConfiguredServerPort,
     terminal_activity::TerminalActivitySubscriptions,
 };
@@ -50,7 +50,7 @@ use crate::{
         replace_if_changed, session_tab_key,
     },
     desktop::{
-        client::{RpcDesktopClient, ScratchCommandError},
+        client::{RpcDesktopClient, ScratchCommandError, SessionStartError},
         renderer::ShellRenderer,
         server_updates::{AgentsInterest, Interests, ServerUpdate},
         uploads,
@@ -102,6 +102,10 @@ pub struct AskTask {
     settings_error: Option<String>,
     /// The conversation this task started whose agent has not reported yet.
     starting: Option<StartingConversation>,
+    /// Why the last conversation this task started ended before its agent reported, until the
+    /// next summon.
+    launch_failure: Option<String>,
+    published: PublishedOnce<DesktopStatus>,
     /// The shared tab title setting, which the window's appearance editor follows from here.
     tab_title_mode: watch::Sender<TerminalTabTitleMode>,
 }
@@ -109,6 +113,7 @@ pub struct AskTask {
 /// A conversation's session whose agent has not reported yet, until `deadline`.
 struct StartingConversation {
     session: SessionName,
+    launcher: AskLauncher,
     deadline: Instant,
 }
 
@@ -160,6 +165,8 @@ impl AskTask {
             connection: ServerConnection::new(String::new()),
             settings_error,
             starting: None,
+            launch_failure: None,
+            published: PublishedOnce::default(),
             tab_title_mode: watch::Sender::new(TerminalTabTitleMode::default()),
         };
         task.save()?;
@@ -199,11 +206,8 @@ impl AskTask {
         // The Ask window shows no picker.
         let closed = close_pickers(&renderer).await;
         self.report(closed);
-        let mut status = PublishedOnce::default();
         loop {
-            status
-                .notify(&renderer, &self.status(), ShellCommand::Status)
-                .await;
+            self.publish_status(&renderer).await;
             let input = tokio::select! {
                 event = events.recv() => Input::Window(event),
                 Some(update) = follower.next() => Input::Server(update),
@@ -300,6 +304,7 @@ impl AskTask {
             .with_context(|| format!("writing `{}`", pointer.display()))?;
         let settings = self.read_settings();
         self.forget_ended()?;
+        self.launch_failure = None;
         let starting = Instant::now();
         let (session, started) = match self.sessions.get(&base) {
             Some(session) => (session.clone(), false),
@@ -380,7 +385,6 @@ impl AskTask {
         home::write(self.home.as_path(), &self.overrides)
             .with_context(|| format!("writing the Ask home `{}`", self.home))?;
         let command = AskLaunchCommand::try_new(conversation, settings, pointer)?;
-        let starting = format!("starting the conversation {}", conversation.label());
         let started = self
             .client
             .start_scratch_session_with_command(&base, &self.home, &command.into_command_line())
@@ -388,24 +392,25 @@ impl AskTask {
         let session = match started {
             Ok(session) => session,
             Err(ScratchCommandError::Untyped { session, source }) => {
-                let error = anyhow::Error::new(source).context(starting);
+                let error = SessionStartError::new(source, None);
                 let ended = self
                     .client
                     .delete_session(&HostSession::local(session.clone()))
                     .await;
                 return Err(match ended {
-                    Ok(()) => error,
+                    Ok(()) => error.into(),
                     Err(kill) => anyhow::anyhow!(
-                        "{error:#}; ending the session {session} it left failed: {kill:#}"
+                        "{error}; ending the session {session} it left failed: {kill:#}"
                     ),
                 });
             }
-            Err(ScratchCommandError::Failed(error)) => return Err(error.context(starting)),
+            Err(ScratchCommandError::Failed(error)) => return Err(error),
         };
         self.sessions.insert(base, session.clone());
         self.local_sessions.push(session.clone());
         self.starting = Some(StartingConversation {
             session: session.clone(),
+            launcher: settings.launcher.clone(),
             deadline: Instant::now() + ASK_STARTING_DURATION_MAX,
         });
         self.save()?;
@@ -436,6 +441,8 @@ impl AskTask {
         }
         self.refresh_local_sessions().await?;
         self.forget_ended()?;
+        // The window minimizes as its conversation leaves unless it already says why.
+        self.publish_status(renderer).await;
         self.reconcile(renderer, None).await
     }
 
@@ -465,12 +472,11 @@ impl AskTask {
         {
             self.shown = None;
         }
-        if self
+        if let Some(ended) = self
             .starting
-            .as_ref()
-            .is_some_and(|starting| !local_sessions.contains(&starting.session))
+            .take_if(|starting| !local_sessions.contains(&starting.session))
         {
-            self.starting = None;
+            self.launch_failure = launcher_missing_failure(&ended.launcher);
         }
         if self.sessions.len() == count {
             return Ok(());
@@ -600,12 +606,23 @@ impl AskTask {
         }
     }
 
+    async fn publish_status(&mut self, renderer: &ShellRenderer) {
+        let status = self.status();
+        self.published
+            .notify(renderer, &status, ShellCommand::Status)
+            .await;
+    }
+
     fn status(&self) -> DesktopStatus {
         let message = self.connection.message();
         DesktopStatus {
             connected: self.connection.connected(),
-            message: match &self.settings_error {
-                Some(settings_error) if message.is_empty() => settings_error.clone(),
+            message: match self
+                .settings_error
+                .as_ref()
+                .or(self.launch_failure.as_ref())
+            {
+                Some(failure) if message.is_empty() => failure.clone(),
                 _ => message.to_owned(),
             },
             activity: self
@@ -620,6 +637,19 @@ impl AskTask {
             ..DesktopStatus::default()
         }
     }
+}
+
+/// Why a conversation ended before its agent reported, when `launcher` is not installed. The
+/// conversation's shell can have programs on its `PATH` that this process lacks, so a launcher
+/// missing here counts only once its conversation ended.
+fn launcher_missing_failure(launcher: &AskLauncher) -> Option<String> {
+    if gtk4::glib::find_program_in_path(launcher.as_str()).is_some() {
+        return None;
+    }
+    Some(format!(
+        "Ask needs Claude Code. Install it so `{}` is on your PATH, then open Ask again.",
+        launcher.as_str()
+    ))
 }
 
 /// What the Ask task waits on: the window's events, `None` once it dropped their sender, the

@@ -12,6 +12,7 @@ use mimux_models::connections::{ConfiguredServerPort, ConnectionOrigin};
 use mimux_wire::pb;
 
 use crate::{
+    desktop::client::SessionStartError,
     server_link::ServerLink,
     tab_terminal::{HiddenRemoteStream, TerminalStreamConnector},
 };
@@ -58,6 +59,9 @@ pub fn can_retry(error: &anyhow::Error) -> bool {
             || cause.is::<tonic::transport::Error>()
             || cause
                 .downcast_ref::<RpcError>()
+                .is_some_and(|error| code_can_retry(error.code()))
+            || cause
+                .downcast_ref::<SessionStartError>()
                 .is_some_and(|error| code_can_retry(error.code()))
             || cause
                 .downcast_ref::<tonic::Status>()
