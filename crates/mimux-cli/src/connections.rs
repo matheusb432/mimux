@@ -6,7 +6,10 @@ use std::{
 use clap::Args;
 use mimux_models::{
     MachineName,
-    connections::{ConfiguredServerPort, ConnectionLabel, ConnectionOrigin, PairingCredential},
+    connections::{
+        ConfiguredServerPort, ConnectionLabel, ConnectionOrigin, HostCredentialFile,
+        PairingCredential,
+    },
 };
 use mimux_wire::pb;
 
@@ -321,6 +324,13 @@ fn delegate_with_input(
     let directory = database.parent().ok_or_else(|| {
         Error::InvalidInvocation("The Mimux database has no parent directory.".to_owned())
     })?;
+    // The server writes the credential the delegated command reads when it first starts.
+    if matches!(
+        directory.join(HostCredentialFile::NAME).try_exists(),
+        Ok(false)
+    ) {
+        return Err(never_started());
+    }
     let mut delegated = vec![
         "connections".to_owned(),
         "--port".to_owned(),
@@ -336,11 +346,26 @@ fn delegate_with_input(
         .run_with_input(&server, &delegated, &[], input)
         .map_err(|error| Error::Unavailable(error.to_string()))?;
     if !output.status.success() {
-        return Err(Error::Unavailable(output.diagnostic()));
+        let diagnostic = output.diagnostic();
+        let message = diagnostic.strip_prefix("Error: ").unwrap_or(&diagnostic);
+        return Err(Error::Unavailable(message.to_owned()));
     }
     Ok(Outcome {
         code: ExitCode::Success,
         stdout: output.stdout,
         stderr: output.stderr,
     })
+}
+
+fn never_started() -> Error {
+    use mimux_native_service::{MimuxService, ServiceStatus};
+
+    Error::Unavailable(
+        if matches!(MimuxService::status(), Ok(ServiceStatus::NotInstalled)) {
+            "Mimux isn't set up yet. Run `mimux setup`."
+        } else {
+            "Mimux isn't running. Start it with `mimux up`."
+        }
+        .to_owned(),
+    )
 }

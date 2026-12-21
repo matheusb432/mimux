@@ -237,6 +237,38 @@ fn connect_starts_a_server_named_as_requested_and_prints_the_name() -> TestResul
 }
 
 #[test]
+fn pairing_names_the_command_that_gets_mimux_ready_for_it() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = fixture.run_service_units()?;
+    let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
+    let port = unused_port()?.to_string();
+    let refusal = || -> TestResult<String> {
+        let output = fixture.run(mimux, &["--port", &port, "pair"])?;
+        assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+        Ok(stderr(&output))
+    };
+    let not_running = "mimux: Mimux isn't running. Start it with `mimux up`.\n";
+
+    assert_eq!(
+        refusal()?,
+        "mimux: Mimux isn't set up yet. Run `mimux setup`.\n"
+    );
+    let set_up = fixture.run(mimux, &["--port", &port, "setup", "--name", "desk"])?;
+    assert!(set_up.status.success(), "{}", stderr(&set_up));
+    assert_eq!(refusal()?, not_running);
+    let connected = fixture.run(mimux, &["connect", "--no-open"])?;
+    assert!(connected.status.success(), "{}", stderr(&connected));
+    assert_eq!(
+        refusal()?,
+        "mimux: Phone access is off. Run `mimux tailscale enable`, then `mimux pair`.\n"
+    );
+    assert!(fixture.run(mimux, &["down"])?.status.success());
+    wait_for_status(&fixture, &service, 3)?;
+    assert_eq!(refusal()?, not_running);
+    Ok(())
+}
+
+#[test]
 fn up_suggests_connecting_until_a_device_is_paired() -> TestResult {
     let fixture = Fixture::new()?;
     let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));

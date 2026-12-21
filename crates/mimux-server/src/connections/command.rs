@@ -87,7 +87,7 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
         .timeout(Duration::from_secs(35))
         .connect()
         .await
-        .context("connecting to Mimux; run `mimux connect` to prepare and start the service")?;
+        .map_err(unreachable)?;
     let authorization =
         format!("Bearer {}", credential.expose()).parse::<tonic::metadata::MetadataValue<_>>()?;
     let mut client =
@@ -146,6 +146,20 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
         ConnectionCommand::Devices { command } => run_devices(&mut client, command).await?,
     }
     Ok(())
+}
+
+fn unreachable(error: tonic::transport::Error) -> anyhow::Error {
+    let error = anyhow::Error::new(error);
+    let refused = error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|cause| cause.kind() == std::io::ErrorKind::ConnectionRefused)
+    });
+    if refused {
+        anyhow::anyhow!("Mimux isn't running. Start it with `mimux up`.")
+    } else {
+        error.context("connecting to Mimux")
+    }
 }
 
 async fn tailscale_access(client: &mut ConnectionClient) -> anyhow::Result<TailscaleAccess> {
@@ -234,7 +248,7 @@ async fn run_pair(
         (Some(PairRoute::Tailscale) | None, requested) => {
             let TailscaleAccess::Enabled(https_origin) = tailscale_access(client).await? else {
                 anyhow::bail!(
-                    "Tailscale HTTPS is unavailable; run `mimux tailscale status` for setup details"
+                    "Phone access is off. Run `mimux tailscale enable`, then `mimux pair`."
                 );
             };
             if let Some(origin) = requested {
