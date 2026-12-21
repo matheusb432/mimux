@@ -22,6 +22,7 @@ use mimux_gui::{
     folder_tree::{FolderTree, TreeNote, TreeRow, row_splice},
     key_classes::holds_chord_modifier,
     remote_file_copies::RemoteFileCopies,
+    sentence::capitalized,
     session_files::{FolderEntry, ListFolderError, ResolvedTerminalPath, SessionFiles},
     window_shell::{
         status_card::{HostRefusedWork, host_refusal_message},
@@ -38,7 +39,6 @@ use crate::{
     file_actions,
     file_preview_view::{FilePreviewView, MarkdownMode},
     motion::Motion,
-    sentence::capitalized,
     stage_card::{self, OutsidePress},
 };
 

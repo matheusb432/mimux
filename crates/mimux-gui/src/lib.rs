@@ -28,6 +28,7 @@ pub mod port_directory;
 pub mod port_state_file;
 pub mod quake;
 pub mod remote_file_copies;
+pub mod sentence;
 pub mod server_access;
 pub mod server_link;
 pub mod session_files;

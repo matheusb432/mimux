@@ -57,6 +57,7 @@ use std::{
 
 use gtk4::{gdk, gio, glib, prelude::*};
 use mimux_gui::{
+    keybindings::Keybindings,
     quake::dock_bus::QuakeDockBus,
     server_link::ServerLink,
     session_files::SessionFiles,
@@ -177,6 +178,13 @@ impl Frame {
         match self {
             Self::TopBar(frame) => frame.band_height(),
             Self::BottomTabs(_) | Self::ConversationHeader(_) => 0,
+        }
+    }
+
+    /// Names the keys `keybindings` bind to the top bar's buttons in their tooltips.
+    fn show_shortcuts(&self, keybindings: &Keybindings) {
+        if let Self::TopBar(frame) = self {
+            frame.show_shortcuts(keybindings);
         }
     }
 
@@ -396,6 +404,7 @@ impl SessionWindow {
         let colors = ChromeColors::from_config(&terminal.ghostty);
         let (shader_workshop, shader_pictures) = shader_parts(&config.source, &terminal.ghostty);
         let ask_size = ask_window_size(&terminal);
+        let keybindings = terminal.keybindings.clone();
         let session = Rc::new_cyclic(|session: &Weak<Self>| {
             let content_area = Self::content_area(session, terminal, shader_workshop);
             let config_reload =
@@ -470,6 +479,7 @@ impl SessionWindow {
                 shell_absence: ShellAbsence::new(),
             }
         });
+        session.frame.show_shortcuts(&keybindings);
         session.install_actions();
         session.connect_window();
         session.follow_launch();

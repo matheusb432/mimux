@@ -9,7 +9,10 @@ use std::{
 };
 
 use gtk4::{gio, prelude::*};
-use mimux_gui::window_shell::side_panel::{SidePanel, SidePanelSide};
+use mimux_gui::{
+    keybindings::Keybindings,
+    window_shell::side_panel::{SidePanel, SidePanelSide},
+};
 
 use super::{
     SessionWindow, actions::tab_menu_hooks, expiry::Expiry, keyboard_return_handler, weak_handler,
@@ -118,6 +121,10 @@ impl TopBarFrame {
                 column.set_top_inset(top_bar::height(band));
             }
         });
+    }
+
+    pub(super) fn show_shortcuts(&self, keybindings: &Keybindings) {
+        self.header.show_shortcuts(keybindings);
     }
 
     /// Draws the header, with the Agents counts when the window offers the Agents sidebar, and

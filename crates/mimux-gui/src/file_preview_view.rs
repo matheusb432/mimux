@@ -21,6 +21,7 @@ use mimux_gui::{
             MarkdownBlock, MarkdownDocument, MarkdownHeadingLevel, MarkdownInline, MarkdownStyle,
         },
     },
+    sentence::capitalized,
     session_files::{ReadFileError, ReadFilePreviewError},
     window_shell::status_card::{HostRefusedWork, host_refusal_message},
 };
@@ -29,7 +30,7 @@ use mimux_models::{
     files::AbsoluteFilePath,
 };
 
-use crate::{file_actions, sentence::capitalized};
+use crate::file_actions;
 
 const PAGE_SOURCE: &str = "source";
 const PAGE_RENDERED: &str = "rendered";

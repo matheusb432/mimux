@@ -10,6 +10,7 @@
 
 mod defaults;
 mod keyboard;
+mod shortcut_label;
 
 use std::collections::HashMap;
 

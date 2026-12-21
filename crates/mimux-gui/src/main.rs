@@ -127,8 +127,6 @@ mod render_thread;
 #[cfg(target_os = "linux")]
 mod scratch_frame;
 #[cfg(target_os = "linux")]
-mod sentence;
-#[cfg(target_os = "linux")]
 mod server_check;
 #[cfg(target_os = "linux")]
 mod server_start;

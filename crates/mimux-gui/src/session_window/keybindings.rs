@@ -155,6 +155,7 @@ impl SessionWindow {
             shell.set_terminal_settings(terminal_settings(&config));
             shell.set_tab_inherit_working_directory(config.ghostty.tab_inherit_working_directory);
         }
+        self.frame.show_shortcuts(&config.keybindings);
         self.content.apply_config(config);
         self.relayout();
     }

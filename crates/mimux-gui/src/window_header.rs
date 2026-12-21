@@ -8,9 +8,12 @@
 use std::rc::Rc;
 
 use gtk4::{glib, prelude::*};
-use mimux_gui::window_shell::{
-    agents::tour::{AgentTourCommand, AgentTourView},
-    profile_selector::ProfileSelectorRow,
+use mimux_gui::{
+    keybindings::{Keybindings, WindowAction},
+    window_shell::{
+        agents::tour::{AgentTourCommand, AgentTourView},
+        profile_selector::ProfileSelectorRow,
+    },
 };
 
 use crate::{
@@ -23,6 +26,9 @@ const PROFILE_ICON_PX: i32 = 16;
 /// The style class that makes a header button a flat icon on the glass, as the window controls
 /// are, which [the glass light](crate::glass_light) draws.
 const HEADER_BUTTON_CSS_CLASS: &str = "header-button";
+const NEW_TAB_TOOLTIP: &str = "New tab";
+const PALETTE_TOOLTIP: &str = "Command palette";
+const BRANCHES_TOOLTIP: &str = "Branches";
 
 pub(crate) struct WindowHeader {
     bar: libadwaita::HeaderBar,
@@ -33,6 +39,8 @@ pub(crate) struct WindowHeader {
     profile_icon: AppearanceIconImage,
     profile_name: gtk4::Label,
     profile_selector: Rc<ProfileSelector>,
+    new_tab_button: gtk4::Button,
+    palette_button: gtk4::Button,
     agents_button: gtk4::ToggleButton,
     /// The button's `toggled` handler, which reports the owner's toggles.
     agents_toggled: glib::SignalHandlerId,
@@ -91,15 +99,15 @@ impl WindowHeader {
             profile_selector,
             move |button| profile_selector.open_below(button)
         ));
-        let new_tab = gtk4::Button::builder()
+        let new_tab_button = gtk4::Button::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("New tab")
+            .tooltip_text(NEW_TAB_TOOLTIP)
             .action_name(TabAction::New.detailed())
             .css_classes([HEADER_BUTTON_CSS_CLASS])
             .build();
-        let palette = gtk4::Button::builder()
+        let palette_button = gtk4::Button::builder()
             .icon_name("system-search-symbolic")
-            .tooltip_text("Command palette")
+            .tooltip_text(PALETTE_TOOLTIP)
             .action_name(TabAction::TogglePalette.detailed())
             .css_classes([HEADER_BUTTON_CSS_CLASS])
             .build();
@@ -126,7 +134,7 @@ impl WindowHeader {
             agents_button.connect_toggled(move |button| agents_toggled(button.is_active()));
         let branches_button = gtk4::ToggleButton::builder()
             .icon_name("sidebar-show-right-symbolic")
-            .tooltip_text("Branches")
+            .tooltip_text(BRANCHES_TOOLTIP)
             .css_classes([HEADER_BUTTON_CSS_CLASS])
             .build();
         let branches_toggled =
@@ -143,9 +151,9 @@ impl WindowHeader {
         bar.add_css_class("window-header");
         bar.pack_start(&agents_button);
         bar.pack_start(&profile_button);
-        bar.pack_start(&new_tab);
+        bar.pack_start(&new_tab_button);
         bar.pack_end(&branches_button);
-        bar.pack_end(&palette);
+        bar.pack_end(&palette_button);
         bar.set_title_widget(Some(&center));
         Self {
             bar,
@@ -155,12 +163,32 @@ impl WindowHeader {
             profile_icon,
             profile_name,
             profile_selector,
+            new_tab_button,
+            palette_button,
             agents_button,
             agents_toggled,
             agents_count,
             branches_button,
             branches_toggled,
         }
+    }
+
+    /// Names the keys that do what each button does in its tooltip.
+    pub(crate) fn show_shortcuts(&self, keybindings: &Keybindings) {
+        let named = |tooltip: &str, action| {
+            keybindings.shortcut_label(action).map_or_else(
+                || tooltip.to_owned(),
+                |shortcut| format!("{tooltip} ({shortcut})"),
+            )
+        };
+        self.new_tab_button
+            .set_tooltip_text(Some(&named(NEW_TAB_TOOLTIP, WindowAction::OpenPalette)));
+        self.palette_button
+            .set_tooltip_text(Some(&named(PALETTE_TOOLTIP, WindowAction::TogglePalette)));
+        self.branches_button.set_tooltip_text(Some(&named(
+            BRANCHES_TOOLTIP,
+            WindowAction::ToggleBranchesPanel,
+        )));
     }
 
     /// Shows whether the Branches panel is open, without reporting a toggle.

@@ -36,6 +36,7 @@ use mimux_gui::{
     },
     desktop::appearance::AppearanceEditor,
     key_classes::{is_plain, main_key},
+    sentence::capitalized,
 };
 use mimux_models::ghostty::DesktopWindow;
 
@@ -46,8 +47,7 @@ use self::{
     shader_list::ShaderList,
 };
 use crate::{
-    overlay_layer::OverlayLayer, sentence::capitalized, shader_pictures::ShaderPictures,
-    side_panel_view::SlotPanel,
+    overlay_layer::OverlayLayer, shader_pictures::ShaderPictures, side_panel_view::SlotPanel,
 };
 
 const PANEL_WIDTH_MIN_PX: i32 = 280;

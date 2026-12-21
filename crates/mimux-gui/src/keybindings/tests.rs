@@ -106,6 +106,33 @@ fn actions(bindings: &Keybindings, key: &KeyInput) -> Option<Vec<KeybindAction>>
 }
 
 #[test]
+fn a_shortcut_label_names_the_keys_that_perform_the_action_now() {
+    let label = |directives: &[KeybindDirective]| {
+        bindings(directives).shortcut_label(WindowAction::OpenPalette)
+    };
+    assert_eq!(label(&[]).as_deref(), Some("Ctrl+Shift+T"));
+
+    let unbound = bind("ctrl+shift+t", KeybindAction::Unbind);
+    assert_eq!(label(std::slice::from_ref(&unbound)), None);
+    for (sequence, expected) in [
+        ("super+alt+n", "Alt+Super+N"),
+        ("ctrl+page_up", "Ctrl+Page Up"),
+        ("ctrl+digit_1", "Ctrl+1"),
+        ("ctrl+a>c", "Ctrl+A, C"),
+    ] {
+        assert_eq!(
+            label(&[unbound.clone(), bind(sequence, KeybindAction::NewTab)]).as_deref(),
+            Some(expected)
+        );
+    }
+    assert_eq!(
+        label(&[bind("f2", KeybindAction::NewTab)]).as_deref(),
+        Some("F2"),
+        "the shortest of several"
+    );
+}
+
+#[test]
 fn ghostty_defaults_bind_characters_case_insensitively_and_physical_keys_exactly() {
     let defaults = bindings(&[]);
     let copy = Some(vec![KeybindAction::CopyToClipboard(CopyFormat::Mixed)]);

@@ -9,6 +9,7 @@ use std::{
 use gtk4::prelude::*;
 use mimux_gui::{
     desktop_clock::desktop_clock,
+    sentence::capitalized,
     tab_terminal::AttachmentState,
     window_shell::{
         TabStop,
@@ -18,9 +19,7 @@ use mimux_gui::{
 };
 use mimux_models::RemoteHostUnavailable;
 
-use crate::{
-    motion::Motion, sentence::capitalized, tab_actions::TabAction, window_view::SurfaceWake,
-};
+use crate::{motion::Motion, tab_actions::TabAction, window_view::SurfaceWake};
 
 #[derive(Clone)]
 pub(crate) struct SurfaceStatus {
