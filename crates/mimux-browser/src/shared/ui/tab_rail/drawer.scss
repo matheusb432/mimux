@@ -86,6 +86,7 @@
   }
 
   .ui-tab-rail-drawer-grip {
+    position: relative;
     display: flex;
     height: ui.space(4);
     width: ui.space(12);
@@ -96,5 +97,10 @@
     border-inline: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
     background-color: var(--bg2);
+
+    > .ui-guided-tour-unseen {
+      top: ui.space(1);
+      right: ui.space(1);
+    }
   }
 }

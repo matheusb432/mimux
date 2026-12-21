@@ -96,6 +96,7 @@ Session switches slide the shown content toward the destination's side of the ra
 Navigations name their animation through `use_switching_navigate`. Launch restores, redirects, unchanged routes and switches under a reduced-motion preference apply at once. A second navigation applies a pending update before comparing destinations. A browser traversal takes precedence and keeps the browser's own animation when it supplies one.
 
 [The drawer](../../crates/mimux-browser/src/views/terminal/ui/terminal_tabs/drawer.rs) overlays content without reducing terminal height and exposes context selection and, through its chevron handle, [the section row](../../crates/mimux-browser/src/views/terminal/ui/terminal_tabs/drawer_modes.rs): Terminal, Files, and one section per configured app, each as its icon or mark over its short name on one line, with the shown section's guide at the row's end.
+[The terminal's top inset](../../crates/mimux-browser/src/views/terminal/terminal_session_renderer_host.scss) keeps its first line below the closed handle, which wears the guide's mark until the user opens the guide.
 A context's tab wears the mark of the app it shows, in the rail and among the drawer's contexts.
 Holding a context opens its action menu; deletion requires choosing Delete, and tapping another context dismisses the menu.
 Standalone sessions expose terminal controls only.

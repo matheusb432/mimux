@@ -53,7 +53,7 @@ pub fn TerminalKeyboardJoystick(
                     floating_control_interaction.finish_interaction();
                 })
             >
-                <LucideIcon icon=icondata::LuKeyboard size=20 />
+                <LucideIcon icon=icondata::LuMove size=20 />
             </Joystick>
         </TerminalFloatingControlSurface>
     }

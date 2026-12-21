@@ -5,7 +5,9 @@ use leptos_use_event_listener::{
 use wasm_bindgen::JsCast;
 
 use super::super::{
-    disclosure::Disclosure, guided_tour::GuidedTourAnchor, lucide_icon::LucideIcon,
+    disclosure::Disclosure,
+    guided_tour::{GuidedTourAnchor, GuidedTourUnseenMark},
+    lucide_icon::LucideIcon,
 };
 
 /// Supplies a collapsible surface immediately below a tab rail.
@@ -16,6 +18,9 @@ pub struct TabRailDrawer {
     pub label: Signal<String>,
     #[prop(optional)]
     pub tour_anchor: Option<GuidedTourAnchor>,
+    /// Marks the closed handle while the drawer holds a guide the user never opened.
+    #[prop(optional, into)]
+    pub guide_unseen: Signal<bool>,
     pub children: ChildrenFn,
 }
 
@@ -25,6 +30,7 @@ pub(super) fn TabRailDrawerSurface(drawer: TabRailDrawer) -> impl IntoView {
         disclosure,
         label,
         tour_anchor,
+        guide_unseen,
         children,
     } = drawer;
     let surface = NodeRef::new();
@@ -54,6 +60,9 @@ pub(super) fn TabRailDrawerSurface(drawer: TabRailDrawer) -> impl IntoView {
                         <span class="ui-tab-rail-drawer-chevron">
                             <LucideIcon icon=icondata::LuChevronDown size=16 />
                         </span>
+                        <GuidedTourUnseenMark shown=Signal::derive(move || {
+                            guide_unseen.get() && !disclosure.is_open()
+                        }) />
                     </span>
                 </button>
                 <div

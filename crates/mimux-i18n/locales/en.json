@@ -1691,6 +1691,7 @@
     "palette_body": "The command palette button opens a radial menu of saved actions and commands. It is a floating control, like the D-pad and scroll joystick you can add to a layout.",
     "customize_title": "Make it yours",
     "customize_body": "Tap the gear to open this project's settings and pick its terminal layout, then edit its keybar, command palette menu, and floating controls."
+    "palette_joysticks_body": "This button opens a radial menu of saved actions and commands. The other round controls are joysticks: drag the left one for arrow keys and the right one to scroll.",
   },
   "files_tour": {
     "path_title": "Where you are",

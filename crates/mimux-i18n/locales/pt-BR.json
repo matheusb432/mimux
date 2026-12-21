@@ -1691,6 +1691,7 @@
     "palette_body": "O botão da paleta de comandos abre um menu radial com ações e comandos salvos. Ele é um controle flutuante, como o D-pad e o joystick de rolagem que você pode adicionar a um layout.",
     "customize_title": "Personalize",
     "customize_body": "Toque na engrenagem para abrir as configurações deste projeto e definir seu layout de terminal, depois edite a barra de teclas, o menu da paleta de comandos e os controles flutuantes."
+    "palette_joysticks_body": "Este botão abre um menu radial com ações e comandos salvos. Os outros controles redondos são joysticks: arraste o da esquerda para enviar setas e o da direita para rolar.",
   },
   "files_tour": {
     "path_title": "Onde você está",

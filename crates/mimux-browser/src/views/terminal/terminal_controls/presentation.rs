@@ -63,7 +63,7 @@ pub(crate) fn presentation(
         TerminalControlWidget::KeyboardJoystick => (
             td_string!(locale, floating_controls.keyboard_joystick),
             td_string!(locale, floating_controls.keyboard_joystick_hint),
-            icondata::LuKeyboard,
+            icondata::LuMove,
         ),
         TerminalControlWidget::SessionNavigation => (
             td_string!(locale, floating_controls.session_navigation),

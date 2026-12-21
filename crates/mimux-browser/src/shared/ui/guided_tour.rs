@@ -86,15 +86,17 @@ impl PartialEq for GuidedTour {
 
 #[derive(Clone, Copy)]
 pub(crate) struct GuidedTourControl {
-    tour: GuidedTour,
+    tour: Signal<GuidedTour>,
     active: RwSignal<bool>,
     unseen: RwSignal<bool>,
 }
 
 impl GuidedTourControl {
     /// Reads seen tours once, without subscribing to storage changes.
-    pub(crate) fn new(tour: GuidedTour) -> Self {
-        let unseen = read_seen_guided_tours().is_none_or(|seen| !seen.contains(tour.id));
+    pub(crate) fn new(tour: impl Into<Signal<GuidedTour>>) -> Self {
+        let tour = tour.into();
+        let id = tour.get_untracked().id;
+        let unseen = read_seen_guided_tours().is_none_or(|seen| !seen.contains(id));
         Self {
             tour,
             active: RwSignal::new(false),
@@ -106,8 +108,13 @@ impl GuidedTourControl {
         self.active.set(true);
         if self.unseen.get_untracked() {
             self.unseen.set(false);
-            record_seen_guided_tour(self.tour.id);
+            record_seen_guided_tour(self.tour.get_untracked().id);
         }
+    }
+
+    /// Whether the tour never started in this browser.
+    pub(crate) fn unseen(self) -> bool {
+        self.unseen.get()
     }
 }
 
@@ -157,12 +164,20 @@ pub(crate) fn GuidedTourIcon(control: GuidedTourControl) -> impl IntoView {
     view! {
         <span class="ui-guided-tour-icon">
             <LucideIcon icon=icondata::LuCircleHelp size=16 />
-            <span
-                class="ui-guided-tour-unseen"
-                class:ui-guided-tour-unseen-hidden=move || !control.unseen.get()
-                aria-hidden="true"
-            ></span>
+            <GuidedTourUnseenMark shown=Signal::derive(move || control.unseen()) />
         </span>
+    }
+}
+
+/// Marks its positioned parent as leading to a tour not started yet.
+#[component]
+pub(crate) fn GuidedTourUnseenMark(#[prop(into)] shown: Signal<bool>) -> impl IntoView {
+    view! {
+        <span
+            class="ui-guided-tour-unseen"
+            class:ui-guided-tour-unseen-hidden=move || !shown.get()
+            aria-hidden="true"
+        ></span>
     }
 }
 
@@ -171,7 +186,7 @@ pub(crate) fn GuidedTourOverlay(control: GuidedTourControl) -> impl IntoView {
     view! {
         <Show when=move || control.active.get()>
             <GuidedTourDialog
-                tour=control.tour
+                tour=control.tour.get_untracked()
                 on_close=Callback::new(move |()| control.active.set(false))
             />
         </Show>

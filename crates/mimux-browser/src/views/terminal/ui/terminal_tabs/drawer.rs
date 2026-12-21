@@ -1,7 +1,10 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_models::apps::{AppId, items::AppIcon};
+use mimux_models::{
+    Project,
+    apps::{AppId, items::AppIcon},
+};
 use mimux_ui_contracts::test_ids;
 
 use super::{
@@ -28,45 +31,79 @@ use crate::{
     },
 };
 
+/// What the drawer shows of the active tab, whose guide its closed handle marks too.
+#[derive(Clone, Copy)]
+pub(super) struct TerminalDrawerContent {
+    active_tab: Memo<Option<VisibleTerminalTab>>,
+    project: Memo<Option<Project>>,
+    active_section: Memo<ProjectSection>,
+    tours: SectionTours,
+}
+
+impl TerminalDrawerContent {
+    pub(super) fn new(active_tab: Memo<Option<VisibleTerminalTab>>) -> Self {
+        let workspace = expect_context::<ProjectWorkspaceNavigation>();
+        let terminals = expect_context::<TerminalSessionsContext>();
+        let projects = use_list_projects();
+        let project = Memo::new(move |_| {
+            let project_id = active_tab.with(|tab| tab.as_ref()?.project_id.clone())?;
+            projects.with(|projects| {
+                projects
+                    .as_ref()?
+                    .as_ref()
+                    .ok()?
+                    .iter()
+                    .find(|project| project.id() == &project_id)
+                    .cloned()
+            })
+        });
+        let active_section = Memo::new(move |_| {
+            terminals
+                .active_terminal
+                .with(|active| {
+                    active
+                        .as_ref()
+                        .map(|name| workspace.section_for.run(name.clone()))
+                })
+                .unwrap_or_else(|| workspace.section.get())
+        });
+        Self {
+            active_tab,
+            project,
+            active_section,
+            tours: SectionTours::new(),
+        }
+    }
+
+    /// The shown section's guide.
+    fn guide(self) -> Option<GuidedTourControl> {
+        match self.active_section.get() {
+            ProjectSection::Terminal => Some(self.tours.terminal),
+            ProjectSection::Files => Some(self.tours.files),
+            ProjectSection::Settings | ProjectSection::App(_) => None,
+        }
+    }
+
+    /// Whether the drawer offers a guide the user never opened.
+    pub(super) fn guide_unseen(self) -> bool {
+        self.project.with(Option::is_some) && self.guide().is_some_and(GuidedTourControl::unseen)
+    }
+}
+
 #[component]
 pub(super) fn TerminalDrawer(
-    active_tab: Memo<Option<VisibleTerminalTab>>,
+    content: TerminalDrawerContent,
     controls: Disclosure,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let workspace = expect_context::<ProjectWorkspaceNavigation>();
-    let terminals = expect_context::<TerminalSessionsContext>();
-    let projects = use_list_projects();
-    let project = Memo::new(move |_| {
-        let project_id = active_tab.with(|tab| tab.as_ref()?.project_id.clone())?;
-        projects.with(|projects| {
-            projects
-                .as_ref()?
-                .as_ref()
-                .ok()?
-                .iter()
-                .find(|project| project.id() == &project_id)
-                .cloned()
-        })
-    });
-    let active_section = Memo::new(move |_| {
-        terminals
-            .active_terminal
-            .with(|active| {
-                active
-                    .as_ref()
-                    .map(|name| workspace.section_for.run(name.clone()))
-            })
-            .unwrap_or_else(|| workspace.section.get())
-    });
-    let tours = SectionTours::new();
+    let TerminalDrawerContent {
+        active_tab,
+        project,
+        active_section,
+        tours,
+    } = content;
     let apps = use_listed_apps();
-
-    let guide = Signal::derive(move || match active_section.get() {
-        ProjectSection::Terminal => Some(tours.terminal),
-        ProjectSection::Files => Some(tours.files),
-        ProjectSection::Settings | ProjectSection::App(_) => None,
-    });
+    let guide = Signal::derive(move || content.guide());
 
     view! {
         <Show when=move || project.get().is_some()>
@@ -149,7 +186,7 @@ struct SectionTours {
 impl SectionTours {
     fn new() -> Self {
         Self {
-            terminal: GuidedTourControl::new(workspace_tour::WORKSPACE_TOUR),
+            terminal: GuidedTourControl::new(workspace_tour::use_workspace_tour()),
             files: GuidedTourControl::new(FILES_TOUR),
         }
     }

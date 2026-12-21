@@ -76,15 +76,9 @@ pub(in crate::views::terminal) fn TerminalTabs(
     let returning = use_returning_tabs(rail);
     let app_navigation = use_app_navigation();
     let terminal = expect_context::<TerminalSessionsContext>();
-    let active_tab = Memo::new(move |_| {
-        let active = terminal.active_terminal.get()?;
-        visible_terminal_tabs.with(|tabs| {
-            tabs.iter()
-                .find(|tab| tab.contains(&active) || tab.away_session_names.contains(&active))
-                .cloned()
-        })
-    });
+    let active_tab = use_active_tab(visible_terminal_tabs);
     let controls = expect_context::<WorkspaceDrawer>().0;
+    let drawer_content = drawer::TerminalDrawerContent::new(active_tab);
     let agents = expect_context::<AgentsContext>();
     let app_items = expect_context::<AppItemsContext>();
     let needs_you = Memo::new(move |_| agents.needs_owner() || app_items.needs_you());
@@ -167,12 +161,28 @@ pub(in crate::views::terminal) fn TerminalTabs(
                 label=Signal::derive(move || {
                     t_string!(i18n, terminal.workspace_controls).to_owned()
                 })
+                guide_unseen=Signal::derive(move || drawer_content.guide_unseen())
             >
-                <drawer::TerminalDrawer active_tab controls />
+                <drawer::TerminalDrawer content=drawer_content controls />
             </TabRailDrawer>
         </TabRail>
         <HostShelfSheetView rail />
     }
+}
+
+/// The tab that holds the active terminal, on this computer or on one that is away.
+fn use_active_tab(
+    visible_terminal_tabs: Memo<Vec<VisibleTerminalTab>>,
+) -> Memo<Option<VisibleTerminalTab>> {
+    let terminal = expect_context::<TerminalSessionsContext>();
+    Memo::new(move |_| {
+        let active = terminal.active_terminal.get()?;
+        visible_terminal_tabs.with(|tabs| {
+            tabs.iter()
+                .find(|tab| tab.contains(&active) || tab.away_session_names.contains(&active))
+                .cloned()
+        })
+    })
 }
 
 /// The rail, with the tabs it shows again that it tucked away before it changed last.
