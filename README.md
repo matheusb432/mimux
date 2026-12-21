@@ -53,7 +53,7 @@ On Linux, the installer asks how to run your terminals and whether to add the cu
 mimux connect
 ```
 
-To look around with sample projects instead, run `mimux demo` and open the link it prints. Ctrl+C stops the demo and deletes its data.
+To look around with sample projects instead, run `mimux demo` and open the link it prints. Ctrl+C stops the demo and deletes its data. The demo doesn't run on Windows yet.
 
 If the computer is a server you only reach over SSH, run `loginctl enable-linger` once so Mimux and its terminals keep running after you log out.
 
@@ -78,7 +78,7 @@ The phone reaches your computer through [Tailscale](https://tailscale.com/downlo
 
 3. Scan the QR code with your phone. Tap **Copy code**, add Mimux to your Home Screen, open it from the new icon and tap **Paste code**. The browser and the Home Screen app pair separately, so if you continue in the browser, run `mimux pair` for another code.
 
-4. Tap your project to open its terminal. If the list is empty, choose **Add project → New project…** and enter the folder on your computer.
+4. Tap your project to open its terminal. If the list is empty, choose **Add project** and enter the folder on your computer.
 
 If the page loads but the terminal stays empty, the computer's firewall is probably blocking UDP port 7681. With ufw, run `sudo ufw allow in on tailscale0 to any port 7681 proto udp`. On Windows, use the [firewall rule](docs/platform-installation.md#platform-differences) the installer prints. For anything else, `mimux doctor` checks the setup and says how to fix each problem.
 
