@@ -1,13 +1,29 @@
 # Mimux
 
-Mimux is a phone terminal and file viewer hosted on your computer. Start a build at your desk, check its output from your phone, and answer a Claude Code or Codex permission request without going back to your keyboard.
+Keep your terminals on your computer and pick up the same sessions from your phone. Follow a build, inspect a diff or answer a permission request from Claude Code or Codex while you're away from your desk.
+
+[Install Mimux](#install-on-your-computer) · [Pair your phone](#pair-your-phone) · [Explore the architecture](docs/architecture.md) · [All guides](docs/README.md)
+
+| [![Should we ship v42?](docs/demo/agents.jpg)](docs/demo/agents.mp4) | [![Roll back a release from your phone](docs/demo/mimux.jpg)](docs/demo/mimux.mp4) | [![Push a commit from your phone](docs/demo/controls.jpg)](docs/demo/controls.mp4) |
+| :---: | :---: | :---: |
+| [▶ Two-agent review · 0:57](docs/demo/agents.mp4) | [▶ Rollback · 0:47](docs/demo/mimux.mp4) | [▶ Git controls · 0:58](docs/demo/controls.mp4) |
+
+## Ask for a second opinion
+
+Should version 42 roll out to more users? In the first demo, one agent claims the review and asks a second agent to check the error rate in a separate terminal. The lead checks the original data and records the decision in the task. You can inspect both sessions and read the verdict later without replaying the conversation.
+
+[Try the review with sample data](docs/agent-orchestration.md) or [see how the agents use terminal and task tools](docs/architecture.md).
+
+## Try it on your computer
+
+With Mimux installed, run `mimux demo` and open the printed link in a private browser window on your computer. Explore the sample projects and terminals before pairing a phone. Press Ctrl+C in the terminal to stop the demo and discard its data.
 
 <p>
   <img src="docs/demo/home.png" width="280" alt="Mimux showing a request to run cargo test and two projects with agent activity">
   <img src="docs/demo/terminal.png" width="280" alt="A phone terminal showing the source and files of the same sample project">
 </p>
 
-The server runs under your account and serves the web app. Your phone needs a browser that supports WebTransport, the connection Mimux uses to stream terminals. You can add the app to your Home Screen.
+Mimux runs under your account and serves a web app you can add to your phone's Home Screen. Your browser needs WebTransport to stream terminals.
 
 ## Choose what to install
 
@@ -32,8 +48,6 @@ Download the installer for your computer from [GitHub Releases](https://github.c
 The installer runs `mimux setup` and names the computer after its hostname. On Linux, choose how to run terminals and type `yes` to add your current folder as a project. Add `~/.local/bin` to your `PATH` if needed. With tmux or herdr-core, sessions survive a server restart. Plain shells end when the server stops.
 
 See the [installation guide](docs/release-installation.md) for the optional Linux desktop tools, unsigned Windows downloads and offline installs. You can also [build from source](docs/platform-installation.md#building-from-source).
-
-To try the web app with sample projects before connecting your phone, run `mimux demo`. Open the printed link in a private browser window on this computer. Press Ctrl+C in the terminal to stop the demo and discard its data.
 
 ## Pair your phone
 
