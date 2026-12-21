@@ -12,6 +12,7 @@
 //! starts also stops its server and deletes the folder. Its server stops once its standard input,
 //! which the demo holds, ends, so it stops with the demo even when the demo is killed outright.
 
+mod agent_terminal;
 mod environment;
 mod layout;
 mod sample;
@@ -29,6 +30,7 @@ use futures_util::FutureExt as _;
 use mimux_models::connections::{ConnectionOrigin, PairingGrant, SETUP_URL_FRAGMENT_PARAMETER};
 use tokio::io::AsyncBufReadExt as _;
 
+pub(crate) use self::agent_terminal::SampleAgentTerminal;
 use self::layout::{DemoDirectory, DemoLayout};
 
 /// The loopback port the demo listens at without `--port`, apart from the installed server's.
@@ -114,7 +116,7 @@ fn print_welcome(layout: &DemoLayout, pairing: &PairingGrant) -> std::io::Result
     )?;
     writeln!(
         output,
-        "Open {} in a browser within {} minutes; the link pairs it once.",
+        "Open {} in your browser. The link works once, within {} minutes.",
         setup_link(pairing),
         mimux_application::connections::PAIRING_LIFETIME_SECONDS / 60
     )?;

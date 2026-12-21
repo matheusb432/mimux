@@ -522,6 +522,7 @@ async fn serve_connections(
     database_path: &std::path::Path,
 ) -> anyhow::Result<()> {
     let hermetic = isolation.is_hermetic();
+    let state = state.with_sample_agents(crate::demo::SampleAgentTerminal::for_server(isolation));
     let shutdown = tokio_util::sync::CancellationToken::new();
     let git_module = start_git_module(
         &state,

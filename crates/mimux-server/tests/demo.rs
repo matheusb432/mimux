@@ -16,13 +16,16 @@ use std::{
 };
 
 use mimux_models::{
-    agents::{AgentActivity, AgentPending, AgentText},
+    agents::{AgentActivity, AgentAnswer, AgentPending, AgentText, AgentTurnEnding},
     connections::SETUP_URL_FRAGMENT_PARAMETER,
 };
-use mimux_wire::pb::{
-    self, GetActiveProfileRequest, PairDeviceRequest,
-    connection_service_client::ConnectionServiceClient,
-    profile_service_client::ProfileServiceClient,
+use mimux_wire::{
+    agents::AgentAnswerRequest,
+    pb::{
+        self, GetActiveProfileRequest, PairDeviceRequest, agent_service_client::AgentServiceClient,
+        connection_service_client::ConnectionServiceClient,
+        profile_service_client::ProfileServiceClient,
+    },
 };
 
 use crate::support;
@@ -99,6 +102,56 @@ async fn the_demo_serves_its_sample_workspace_and_leaves_the_user_folders_as_the
         "the demo left its folder behind"
     );
     assert_eq!(snapshot(root.path(), &temporary), before);
+}
+
+#[tokio::test]
+async fn answering_the_waiting_sample_agent_moves_it_on() {
+    for (answer, expected) in [
+        (AgentAnswer::AllowOnce, AgentActivity::Working),
+        (
+            AgentAnswer::Deny,
+            AgentActivity::Done(Some(AgentTurnEnding::Aborted)),
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let temporary = root.path().join("tmp");
+        std::fs::create_dir_all(&temporary).unwrap();
+        let mut demo = DemoProcess::start(support::server_command(root.path(), &[]), &temporary);
+        let link = demo.setup_link();
+        let origin = link.origin().ascii_serialization();
+        let channel = tonic::transport::Endpoint::from_shared(origin.clone())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        let browser = PairedBrowser::pair(&channel, &origin, setup_code(&link)).await;
+        let agents = browser.local_agents(&channel).await;
+        let waiting = agents
+            .as_slice()
+            .iter()
+            .find(|agent| matches!(agent.activity, AgentActivity::Waiting(_)))
+            .unwrap();
+
+        AgentServiceClient::new(channel.clone())
+            .answer_agent(
+                browser.request(pb::AnswerAgentRequest::from(&AgentAnswerRequest {
+                    host: None,
+                    thread: waiting.thread.clone(),
+                    revision: waiting.activity_revision,
+                    answer: answer.clone(),
+                })),
+            )
+            .await
+            .unwrap();
+
+        let agents = browser.local_agents(&channel).await;
+        let answered = agents
+            .as_slice()
+            .iter()
+            .find(|agent| agent.thread == waiting.thread)
+            .unwrap();
+        assert_eq!(answered.activity, expected, "{answer:?}");
+    }
 }
 
 #[test]

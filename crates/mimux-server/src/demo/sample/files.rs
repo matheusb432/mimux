@@ -12,14 +12,23 @@ name = "{machine_name}"
     )
 }
 
-/// Start-up files of the sample home, which give the demo's shells a short prompt.
+/// Start-up files of the sample home, which give the demo's shells a short prompt and say why the
+/// sample agents are not in them.
 pub(super) const HOME: &[(&str, &str)] = &[
     (
         ".bash_profile",
         r"PS1='\[\e[1;32m\]demo\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+echo 'The agents in this demo are examples,'
+echo 'so none runs here. The shell is real: try ls.'
 ",
     ),
-    (".profile", "PS1='demo$ '\n"),
+    (
+        ".profile",
+        "PS1='demo$ '
+echo 'The agents in this demo are examples,'
+echo 'so none runs here. The shell is real: try ls.'
+",
+    ),
 ];
 
 /// Stands in for `tailscale`, so the demo's server reads nothing of this machine's tailnet.

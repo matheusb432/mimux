@@ -410,6 +410,16 @@ impl AppState {
         self
     }
 
+    /// Answers the demo's sample agents through `terminal`. Call after [`Self::with_agents`].
+    #[must_use]
+    pub(crate) fn with_sample_agents(
+        mut self,
+        terminal: Option<crate::demo::SampleAgentTerminal>,
+    ) -> Self {
+        self.agents = self.agents.with_sample_terminal(terminal);
+        self
+    }
+
     #[must_use]
     pub(crate) fn with_agent_transcripts(
         mut self,

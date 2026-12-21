@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     demand::{Demand, Interest},
+    demo::SampleAgentTerminal,
     mux::{LocalPanes, PaneServer},
     remote_hosts::{RemoteHosts, observation_time},
 };
@@ -119,8 +120,13 @@ struct AgentMonitorInner {
     turn_questions: Option<turn_questions::TurnQuestionDetection>,
 }
 
-/// Types into this machine's agent panes; without a multiplexer there are no agents to answer.
-pub(crate) struct AgentTerminal(Option<LocalPanes>);
+/// Where answers to this machine's agents are typed.
+pub(crate) enum AgentTerminal {
+    Panes(LocalPanes),
+    Sample(SampleAgentTerminal),
+    /// Without a multiplexer there are no agents to answer.
+    Absent,
+}
 
 impl AgentInputClient for AgentTerminal {
     async fn send_agent_input(
@@ -128,16 +134,18 @@ impl AgentInputClient for AgentTerminal {
         pane: TerminalPaneId,
         input: AgentInput,
     ) -> anyhow::Result<()> {
-        match &self.0 {
-            Some(panes) => panes.send_agent_input(pane, input).await,
-            None => anyhow::bail!("this machine runs no agents"),
+        match self {
+            Self::Panes(panes) => panes.send_agent_input(pane, input).await,
+            Self::Sample(terminal) => terminal.send_agent_input(pane, input).await,
+            Self::Absent => anyhow::bail!("this machine runs no agents"),
         }
     }
 
     async fn read_agent_screen(&self, pane: TerminalPaneId) -> anyhow::Result<AgentDialogScreen> {
-        match &self.0 {
-            Some(panes) => panes.read_agent_screen(pane).await,
-            None => anyhow::bail!("this machine runs no agents"),
+        match self {
+            Self::Panes(panes) => panes.read_agent_screen(pane).await,
+            Self::Sample(terminal) => terminal.read_agent_screen(pane).await,
+            Self::Absent => anyhow::bail!("this machine runs no agents"),
         }
     }
 
@@ -146,16 +154,17 @@ impl AgentInputClient for AgentTerminal {
         session: &SessionName,
         command: &AgentResumeCommand,
     ) -> anyhow::Result<()> {
-        match &self.0 {
-            Some(panes) => panes.send_resume_command(session, command).await,
-            None => anyhow::bail!("this machine runs no multiplexer to resume agents in"),
+        match self {
+            Self::Panes(panes) => panes.send_resume_command(session, command).await,
+            Self::Sample(terminal) => terminal.send_resume_command(session, command).await,
+            Self::Absent => anyhow::bail!("this machine runs no multiplexer to resume agents in"),
         }
     }
 }
 
 /// Reports, answers, and publishes agents; [`AgentMonitor::run`] keeps them current.
 #[derive(Clone)]
-pub(crate) struct AgentMonitor(Arc<AgentMonitorInner>);
+pub(crate) struct AgentMonitor(Arc<AgentMonitorInner>, Option<SampleAgentTerminal>);
 
 pub(crate) fn now() -> AgentTime {
     let micros = SystemTime::now()
@@ -212,7 +221,7 @@ impl AgentMonitor {
             local: local.clone(),
             remote_hosts: remote_hosts.clone(),
         };
-        Self(Arc::new(AgentMonitorInner {
+        let inner = AgentMonitorInner {
             state: Mutex::new(AgentState {
                 registry,
                 remote_hosts,
@@ -239,7 +248,13 @@ impl AgentMonitor {
             report_spool,
             homes,
             turn_questions: turn_question_detector.map(turn_questions::TurnQuestionDetection::new),
-        }))
+        };
+        Self(Arc::new(inner), None)
+    }
+
+    /// Answers the demo's sample agents, which run in no pane, through `terminal`.
+    pub(crate) fn with_sample_terminal(self, terminal: Option<SampleAgentTerminal>) -> Self {
+        Self(self.0, terminal)
     }
 
     /// Holds answers to this machine's agents back until the guard drops.
@@ -248,7 +263,11 @@ impl AgentMonitor {
     }
 
     pub(crate) fn terminal(&self) -> AgentTerminal {
-        AgentTerminal(self.0.panes.clone())
+        match (&self.0.panes, &self.1) {
+            (Some(panes), _) => AgentTerminal::Panes(panes.clone()),
+            (None, Some(terminal)) => AgentTerminal::Sample(terminal.clone()),
+            (None, None) => AgentTerminal::Absent,
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, AgentState> {
