@@ -52,7 +52,7 @@ pub(super) fn TabRailDrawerSurface(drawer: TabRailDrawer) -> impl IntoView {
                 >
                     <span class="ui-tab-rail-drawer-grip" aria-hidden="true">
                         <span class="ui-tab-rail-drawer-chevron">
-                            <LucideIcon icon=icondata::LuChevronDown size=20 />
+                            <LucideIcon icon=icondata::LuChevronDown size=16 />
                         </span>
                     </span>
                 </button>

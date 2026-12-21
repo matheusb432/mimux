@@ -513,17 +513,15 @@ impl XtermState {
     }
 
     fn visible_rows(&self, host: &web_sys::Element) -> Option<u16> {
-        let screen = self
-            .terminal
-            .element()?
-            .query_selector(".xterm-screen")
-            .ok()??;
+        let element = self.terminal.element()?;
+        let screen = element.query_selector(".xterm-screen").ok()??;
         let cell_height_px =
             screen.get_bounding_client_rect().height() / f64::from(self.terminal.rows());
         if cell_height_px <= 0.0 {
             return None;
         }
-        (f64::from(host.client_height()) / cell_height_px)
+        let inset_block_px = element.client_height() - screen.client_height();
+        (f64::from(host.client_height() - inset_block_px) / cell_height_px)
             .floor()
             .to_u16()
     }
@@ -894,6 +892,8 @@ fn handle_xterm_data(
 }
 pub struct XtermRenderer {
     state: Rc<XtermState>,
+    /// The theme's background, which the host shows around the grid.
+    background: String,
 }
 
 impl XtermRenderer {
@@ -913,6 +913,7 @@ impl XtermRenderer {
         terminal.load_addon(MimuxKittyImages::new().as_ref());
         Self {
             state: XtermState::new(terminal, fit, rows_known),
+            background: configuration.theme.background.clone(),
         }
     }
 }
@@ -946,6 +947,11 @@ impl TerminalRenderer for XtermRenderer {
 
     fn mount(&self, node: &web_sys::Element, rows: TerminalFitRows) {
         set_js_property(node, TERMINAL_HOST_PROPERTY, self.state.terminal.as_ref());
+        if let Some(host) = node.dyn_ref::<web_sys::HtmlElement>() {
+            let _ = host
+                .style()
+                .set_property("background-color", &self.background);
+        }
         *self.state.host.borrow_mut() = Some(node.clone());
         self.state.fit(rows);
     }

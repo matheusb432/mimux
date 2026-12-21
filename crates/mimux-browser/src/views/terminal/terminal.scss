@@ -76,8 +76,8 @@
     flex: 1;
     flex-direction: column;
 
-    // Frames the terminal while its stream shows the session's scratch companion, over xterm's
-    // edges so its columns and rows stay, in the amber mimux-gui's `.scratch-frame` draws.
+    // Frames the terminal while its stream shows the session's scratch companion, inside the
+    // renderer host's inset so no text moves, in the amber mimux-gui's `.scratch-frame` draws.
     &[data-scratch="true"]::after {
       position: absolute;
       inset: 0;

@@ -1,5 +1,11 @@
+@use "../../shared/styles/mixins" as ui;
+
 @mixin terminal-renderer-host-components {
   .terminal-renderer-host {
+    // Keeps text clear of the workspace drawer's handle above and of the scratch frame around it.
+    // The right side needs no inset: xterm's fit leaves its scrollbar's width free there.
+    --terminal-inset-top: #{ui.space(4)};
+    --terminal-inset: 3px;
     order: 2;
     min-height: 0;
     flex: 1;
@@ -8,8 +14,16 @@
     container-type: size;
 
     > .xterm {
-      transform-origin: top left;
-      translate: #{'0 calc(-1 * clamp(0px, var(--terminal-cursor-block-end-row, 0) / var(--terminal-rows, 1) * 100% - 100cqh, var(--terminal-cursor-row, 0) / var(--terminal-rows, 1) * 100%))'};
+      --terminal-inset-block: calc(var(--terminal-inset-top) + var(--terminal-inset));
+      padding: var(--terminal-inset-top) 0 var(--terminal-inset) var(--terminal-inset);
+      transform-origin: var(--terminal-inset) var(--terminal-inset-top);
+      translate: #{'0 calc(-1 * clamp(0px, var(--terminal-cursor-block-end-row, 0) / var(--terminal-rows, 1) * (100% - var(--terminal-inset-block)) + var(--terminal-inset-block) - 100cqh, var(--terminal-cursor-row, 0) / var(--terminal-rows, 1) * (100% - var(--terminal-inset-block))))'};
+
+      > .xterm-viewport {
+        // xterm.css loads outside the layers, so its black wins without this. The host shows the
+        // theme's background here.
+        background-color: transparent !important;
+      }
     }
   }
 }
