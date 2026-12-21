@@ -179,6 +179,10 @@
 
   .ui-tab-rail-centered > .ui-tab-rail-scrolling {
     overscroll-behavior-x: contain;
+
+    &:not([data-positioned]):has(> .ui-tab-rail-item[data-active="true"]) {
+      visibility: hidden;
+    }
   }
 
   .ui-tab-rail-centered > .ui-tab-rail-scrolling[data-swipe-preview="true"] {

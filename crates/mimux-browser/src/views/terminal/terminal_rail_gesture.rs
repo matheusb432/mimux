@@ -152,9 +152,13 @@ impl TerminalRailGesture {
             && drag.progress() >= 0.5
             && let Some(target) = drag.target()
         {
+            if !preview_enabled {
+                self.rail.begin();
+                self.rail.preview(&target.to_string(), 1.0);
+            }
+            self.rail.commit();
             self.navigate.run(target.clone());
-        }
-        if preview_enabled {
+        } else if preview_enabled {
             self.rail.finish();
         }
     }

@@ -8,7 +8,7 @@ use leptos::{
 use leptos_use_event_listener::use_event_listener;
 use wasm_bindgen::JsCast;
 
-use super::{TabRailPresentation, scroll_active_tab_into_view};
+use super::{TabScroll, scroll_active_tab_into_view};
 use crate::shared::{
     sequence::{SequenceDirection, nearest_available},
     ui::drag_click_guard::{DragClickGuard, drag_threshold_reached},
@@ -52,6 +52,7 @@ struct RailSlot {
 
 /// DOM handles that paint drag feedback onto one rail item.
 struct RailItem {
+    item: NodeRef<html::Div>,
     node: web_sys::HtmlElement,
     indicator: Option<web_sys::HtmlElement>,
     targets: Vec<(String, web_sys::Element)>,
@@ -205,12 +206,28 @@ impl TabRailScrub {
     }
 
     pub(crate) fn finish(self) {
+        self.settle(None);
+    }
+
+    // Navigation may update the active tab after the next frame.
+    pub(crate) fn commit(self) -> Option<usize> {
+        let pending = self.drag.with_value(|drag| {
+            let drag = drag.as_ref()?;
+            let index = drag.pending?;
+            Some((index, drag.items.get(index)?.item))
+        });
+        self.settle(pending.map(|(_, item)| item));
+        pending.map(|(index, _)| index)
+    }
+
+    fn settle(self, destination: Option<NodeRef<html::Div>>) {
         self.clear();
         request_animation_frame(move || {
             if !self.is_dragging()
-                && let Some(Some(item)) = self.active_item.try_get_untracked()
+                && let Some(item) =
+                    destination.or_else(|| self.active_item.try_get_untracked().flatten())
             {
-                scroll_active_tab_into_view(item, TabRailPresentation::Centered);
+                scroll_active_tab_into_view(item, TabScroll::Settle);
             }
         });
     }
@@ -251,6 +268,7 @@ impl TabRailScrub {
     }
 
     pub(super) fn install(self, on_change: Option<Callback<usize>>) {
+        self.active_item.set(None);
         let gesture = RailGesture {
             scrub: self,
             pointer: StoredValue::new(None),
@@ -366,18 +384,11 @@ impl RailGesture {
     }
 
     fn commit(self) {
-        let index = self
-            .scrub
-            .drag
-            .with_value(|drag| drag.as_ref().and_then(|drag| drag.pending));
-        // Clear drag ownership before navigation, which may dispose this rail.
-        self.scrub.clear();
-        if let Some(index) = index
+        if let Some(index) = self.scrub.commit()
             && let Some(on_change) = self.on_change
         {
             on_change.run(index);
         }
-        self.scrub.finish();
     }
 
     fn cancel(self) {
@@ -562,6 +573,7 @@ impl RailItem {
         Some((
             slot,
             Self {
+                item: registration.node,
                 node,
                 indicator,
                 targets,

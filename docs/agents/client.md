@@ -84,7 +84,7 @@ Content stays stationary until release; feedback previews the destination in the
 Content swipes and rail drags skip closed projects; tapping a closed project tab reopens it.
 With swipe preview disabled, content swipes still select one adjacent running session, while rail gestures only scroll.
 Holding a gesture must not navigate or recenter.
-Activation centers the tab once; later manual scrolling stays under user control until another activation.
+The rail opens with the active tab already centered. Selecting a visible tab keeps the rail still. A clipped tab scrolls just far enough into view. A completed content swipe or preview drag centers the destination on release. Manual scrolling stays under user control between activations.
 Pending indicators keep fixed geometry and map progress linearly to opacity, with one active underline or session segment.
 Home remains fixed beside the scrolling rail.
 The rail lists profile projects, then other active projects with open contexts, then standalone sessions, and ends with the marks of away hosts, as [Sessions on other hosts](../connections.md#sessions-on-other-hosts) describes.

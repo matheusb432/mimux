@@ -106,6 +106,9 @@ pub fn TabRail(
         <div
             node_ref=scrolling
             class="ui-tab-rail-scrolling"
+            data-positioned=move || {
+                interaction.and_then(|rail| rail.active_item.get()).map(|_| "true")
+            }
             data-swipe-preview=move || {
                 swipe_preview_enabled.is_some_and(|enabled| enabled.get()).to_string()
             }
@@ -344,43 +347,57 @@ fn install_active_tab_scroll(
     let centered_active_item = (presentation == TabRailPresentation::Centered)
         .then(use_context::<scrub::TabRailScrub>)
         .flatten();
-    let centered_for_activation = StoredValue::new(false);
+    let positioned = StoredValue::new(false);
     Effect::new(move |_| {
-        let Some(is_active) = active.try_get() else {
+        if active.try_get() != Some(true) {
+            positioned.set_value(false);
+            return;
+        }
+        if positioned.get_value() {
+            return;
+        }
+        let Some(node) = item.try_get().flatten() else {
             return;
         };
-        if !is_active {
-            centered_for_activation.set_value(false);
-            return;
-        }
-        if width.is_some_and(|width| width.try_get().is_none_or(|width| width <= 0.0))
-            || item.try_get().flatten().is_none()
+        // A hidden rail needs a resize notification. A visible one can be positioned
+        // before its first paint, without waiting for the observer's first delivery.
+        if let Some(width) = width
+            && node.client_width() == 0
         {
+            width.track();
             return;
         }
-        if let Some(active_item) = centered_active_item {
-            active_item.active_item.set(Some(item));
-        }
-        if centered_for_activation.get_value() {
-            return;
-        }
-        centered_for_activation.set_value(true);
-        if centered_active_item.is_some_and(scrub::TabRailScrub::is_dragging) {
-            return;
+        positioned.set_value(true);
+        if let Some(rail) = centered_active_item {
+            let opening = rail.active_item.get_untracked().is_none();
+            rail.active_item.set(Some(item));
+            if rail.is_dragging() {
+                return;
+            }
+            if opening {
+                scroll_active_tab_into_view(item, TabScroll::Open);
+                return;
+            }
         }
 
         request_animation_frame(move || {
-            if active.try_get_untracked() != Some(true)
-                || centered_active_item.is_some_and(scrub::TabRailScrub::is_dragging)
+            if active.try_get_untracked() == Some(true)
+                && !centered_active_item.is_some_and(scrub::TabRailScrub::is_dragging)
             {
-                return;
+                scroll_active_tab_into_view(item, TabScroll::Reveal);
             }
-            scroll_active_tab_into_view(item, presentation);
         });
     });
 }
 
-fn scroll_active_tab_into_view(item: NodeRef<html::Div>, presentation: TabRailPresentation) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabScroll {
+    Open,
+    Reveal,
+    Settle,
+}
+
+fn scroll_active_tab_into_view(item: NodeRef<html::Div>, scroll: TabScroll) {
     let Some(item) = item.try_get_untracked().flatten() else {
         return;
     };
@@ -390,7 +407,7 @@ fn scroll_active_tab_into_view(item: NodeRef<html::Div>, presentation: TabRailPr
     let rail_bounds = rail.get_bounding_client_rect();
     let item_bounds = item.get_bounding_client_rect();
     let Some(scroll_delta_pixels) = active_tab_scroll_delta_pixels(
-        presentation,
+        scroll,
         rail_bounds.left(),
         rail_bounds.right(),
         item_bounds.left(),
@@ -401,7 +418,7 @@ fn scroll_active_tab_into_view(item: NodeRef<html::Div>, presentation: TabRailPr
 
     let options = web_sys::ScrollToOptions::new();
     options.set_left(f64::from(rail.scroll_left()) + scroll_delta_pixels);
-    options.set_behavior(if prefers_reduced_motion() {
+    options.set_behavior(if scroll == TabScroll::Open || prefers_reduced_motion() {
         web_sys::ScrollBehavior::Auto
     } else {
         web_sys::ScrollBehavior::Smooth
@@ -410,13 +427,13 @@ fn scroll_active_tab_into_view(item: NodeRef<html::Div>, presentation: TabRailPr
 }
 
 fn active_tab_scroll_delta_pixels(
-    presentation: TabRailPresentation,
+    scroll: TabScroll,
     rail_left_pixels: f64,
     rail_right_pixels: f64,
     tab_left_pixels: f64,
     tab_right_pixels: f64,
 ) -> Option<f64> {
-    if presentation == TabRailPresentation::Centered {
+    if scroll != TabScroll::Reveal {
         let delta =
             (tab_left_pixels + tab_right_pixels - rail_left_pixels - rail_right_pixels) / 2.0;
         (delta.abs() > 0.5).then_some(delta)
@@ -495,22 +512,16 @@ pub fn TabRailDismissButton(
 
 #[cfg(test)]
 mod tests {
-    use super::{TabRailPresentation, active_tab_scroll_delta_pixels};
+    use super::{TabScroll, active_tab_scroll_delta_pixels};
 
     #[test]
     fn visible_active_tab_keeps_the_rail_stationary() {
         assert_eq!(
-            active_tab_scroll_delta_pixels(TabRailPresentation::TopLevel, 40.0, 440.0, 40.0, 140.0),
+            active_tab_scroll_delta_pixels(TabScroll::Reveal, 40.0, 440.0, 40.0, 140.0),
             None
         );
         assert_eq!(
-            active_tab_scroll_delta_pixels(
-                TabRailPresentation::TopLevel,
-                40.0,
-                440.0,
-                340.0,
-                440.0
-            ),
+            active_tab_scroll_delta_pixels(TabScroll::Reveal, 40.0, 440.0, 340.0, 440.0),
             None
         );
     }
@@ -518,33 +529,35 @@ mod tests {
     #[test]
     fn clipped_active_tab_moves_the_nearest_edge_into_view() {
         assert_eq!(
-            active_tab_scroll_delta_pixels(TabRailPresentation::TopLevel, 40.0, 440.0, 16.0, 116.0),
+            active_tab_scroll_delta_pixels(TabScroll::Reveal, 40.0, 440.0, 16.0, 116.0),
             Some(-24.0)
         );
         assert_eq!(
-            active_tab_scroll_delta_pixels(
-                TabRailPresentation::TopLevel,
-                40.0,
-                440.0,
-                370.0,
-                470.0
-            ),
+            active_tab_scroll_delta_pixels(TabScroll::Reveal, 40.0, 440.0, 370.0, 470.0),
             Some(30.0)
         );
     }
 
     #[test]
-    fn centered_tabs_align_even_when_fully_visible() {
+    fn opening_and_tapping_the_same_visible_slot_use_different_positions() {
+        let delta = |scroll| active_tab_scroll_delta_pixels(scroll, 44.0, 368.0, 260.0, 368.0);
+        assert_eq!(delta(TabScroll::Open), Some(108.0));
+        assert_eq!(delta(TabScroll::Reveal), None);
+        assert_eq!(delta(TabScroll::Settle), Some(108.0));
+    }
+
+    #[test]
+    fn gesture_release_centers_the_destination() {
         assert_eq!(
-            active_tab_scroll_delta_pixels(TabRailPresentation::Centered, 0.0, 390.0, 0.0, 130.0),
+            active_tab_scroll_delta_pixels(TabScroll::Settle, 0.0, 390.0, 0.0, 130.0),
             Some(-130.0)
         );
         assert_eq!(
-            active_tab_scroll_delta_pixels(TabRailPresentation::Centered, 0.0, 390.0, 130.0, 260.0),
+            active_tab_scroll_delta_pixels(TabScroll::Settle, 0.0, 390.0, 130.0, 260.0),
             None
         );
         assert_eq!(
-            active_tab_scroll_delta_pixels(TabRailPresentation::Centered, 0.0, 390.0, 260.0, 390.0),
+            active_tab_scroll_delta_pixels(TabScroll::Settle, 0.0, 390.0, 260.0, 390.0),
             Some(130.0)
         );
     }
