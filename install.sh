@@ -167,6 +167,12 @@ if $update; then
     "$bin/mimux" up
 else
     echo "Start the server with: $bin/mimux up"
+    if $desktop; then echo "Then open the terminal with: $bin/mimux-gui"; fi
     if [[ :$PATH: != *:"$bin":* ]]; then echo "Add $bin to PATH to use mimux by name."; fi
 fi
-if $extension; then gnome-extensions install --force "$stage/mimux-desktop/mimux-shell.zip"; fi
+if $extension; then
+    gnome-extensions install --force "$stage/mimux-desktop/mimux-shell.zip"
+    if ! $update; then
+        echo "To dock the quake terminal, log out and back in, then run: gnome-extensions enable mimux-shell@mimux.github.io"
+    fi
+fi

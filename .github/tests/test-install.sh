@@ -28,6 +28,16 @@ install=(bash install.sh --from "$root/files")
 [[ $(cat "$HOME/calls") == setup && -x "$HOME/.local/bin/pwf" && ! -e "$HOME/.local/bin/mimux-gui" ]]
 cmp "$root/core/pwf-runtime/init.lua" "$XDG_DATA_HOME/pwf/runtime/init.lua"
 
+# A first desktop install on GNOME ends by naming how to open the terminal and dock the quake.
+mkdir "$root/gnome" "$root/gnome home"
+printf '#!/bin/sh\n' > "$root/gnome/gnome-extensions"
+chmod +x "$root/gnome/gnome-extensions"
+desktop_install=(env HOME="$root/gnome home" XDG_DATA_HOME="$root/gnome home/data" PATH="$root/gnome:$PATH")
+output=$("${desktop_install[@]}" XDG_CURRENT_DESKTOP=ubuntu:GNOME "${install[@]}" --desktop)
+[[ $output == *"$root/gnome home/.local/bin/mimux-gui"* && $output == *'gnome-extensions enable mimux-shell@mimux.github.io'* ]]
+output=$("${desktop_install[@]}" XDG_CURRENT_DESKTOP=sway "${install[@]}" --desktop)
+[[ $output == *"$root/gnome home/.local/bin/mimux-gui"* && $output != *gnome-extensions* ]]
+
 XDG_CURRENT_DESKTOP=sway "${install[@]}" --version 1.2.3 --desktop --update
 [[ $(cat "$HOME/calls") == $'setup\ndown\nsetup\nup' && -x "$HOME/.local/bin/mimux-gui" ]]
 expect_failure() {
