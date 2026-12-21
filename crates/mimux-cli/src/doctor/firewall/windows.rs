@@ -32,9 +32,10 @@ pub(super) fn check(port: ConfiguredServerPort, server: Option<&Path>) -> Check 
 fn read_firewall() -> Result<WindowsFirewall, String> {
     const POWERSHELL_DURATION_MAX: std::time::Duration = std::time::Duration::from_secs(30);
     // Windows PowerShell writes in the console's code page unless told otherwise, which loses the
-    // characters of a path outside it; without a console it keeps that code page. Filters carry
-    // their rule's ID as InstanceID; reading every filter at once and joining them here avoids
-    // one query per rule.
+    // characters of a path outside it; without a console it keeps that code page. A store app's
+    // rule can name its package on the rule alone, with an empty application filter. Filters
+    // carry their rule's ID as InstanceID; reading every filter at once and joining them here
+    // avoids one query per rule.
     const SCRIPT: &str = r"$ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch {}
 $applications = @{}
@@ -53,7 +54,7 @@ $rules = @(Get-NetFirewallRule -All -PolicyStore ActiveStore | ForEach-Object {
     Action = [string]$_.Action
     Profile = [string]$_.Profile
     Program = [Environment]::ExpandEnvironmentVariables([string]$application.Program)
-    Package = [string]$application.Package
+    Package = $(if ($application.Package) { [string]$application.Package } else { [string]$_.PackageFamilyName })
     Service = [string]$services[$_.Name]
     Protocol = [string]$port.Protocol
     LocalPort = @($port.LocalPort | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
@@ -424,9 +425,9 @@ fn windows_check(
                 CheckId::Firewall,
                 format!("{FIREWALL}'s rules cannot be read: {reason}"),
                 format!(
-                    "Read them in PowerShell with \
-                     `Get-NetFirewallApplicationFilter -Program {} | Get-NetFirewallRule`.",
-                    powershell_quoted(server.display())
+                    "In an administrator PowerShell, run `mimux doctor` again, or allow the port \
+                     with `{}`.",
+                    allow_command(server, port, &[NetworkProfile::Private])
                 ),
             );
         }
@@ -868,9 +869,13 @@ mod tests {
             windows_check(port(), Path::new(SERVER), private_off(json!([]))).status(),
             CheckStatus::Fail
         );
-        assert_eq!(
-            windows_check(port(), Path::new(SERVER), parse_firewall("not json")).status(),
-            CheckStatus::Warn
+        let unreadable = windows_check(port(), Path::new(SERVER), parse_firewall("not json"));
+        assert_eq!(unreadable.status(), CheckStatus::Warn);
+        assert!(
+            unreadable
+                .fix()
+                .is_some_and(|fix| fix.contains("New-NetFirewallRule")),
+            "{unreadable:?}"
         );
     }
 
