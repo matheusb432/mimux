@@ -20,6 +20,11 @@ const TAILSCALE_APP_COMMAND: Option<&str> = if cfg!(target_os = "macos") {
 } else {
     None
 };
+const SERVE_PERMISSION_HINT: &str = if cfg!(target_os = "linux") {
+    ". If your user lacks permission, run `sudo tailscale set --operator=$USER` and try again"
+} else {
+    ". If your user lacks permission, ask the tailnet owner to grant Serve permission"
+};
 pub(crate) const MINIMUM_MAJOR_VERSION: u32 = 1;
 pub(crate) const MINIMUM_MINOR_VERSION: u32 = 52;
 const SCHEMA_VERSION: u8 = 1;
@@ -452,7 +457,7 @@ fn spawn_tailscale(
 fn run_serve_mutation(runner: &CommandRunner, arguments: &[String]) -> Result<(), Error> {
     run_tailscale(runner, arguments).map_err(|error| match error {
         Error::TailscaleUnavailable(mut error) => {
-            error.message.push_str(". Run the command as a Tailscale operator or ask the tailnet owner to grant Serve permission");
+            error.message.push_str(SERVE_PERMISSION_HINT);
             Error::TailscaleUnavailable(error)
         }
         other => other,
