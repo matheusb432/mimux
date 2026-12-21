@@ -1,58 +1,80 @@
-# Coordinate two agents with Mimux and pwf
+# Should we ship v42? A two-agent release review
 
-Have one agent own a release review and another check the numbers independently. You will see two terminal sessions and one finished task with the evidence behind the decision.
+[Watch the 57-second demo](demo/agents.mp4) · [Explore the architecture](architecture.md)
 
-MCP (Model Context Protocol) lets an agent call tools provided by other programs. Here, **pwf** keeps the assignment and final report. **Mimux** starts the second agent in its own session and lets the lead read the reply. The agents share a checkout. Ask the reviewer to leave it unchanged. This instruction does not restrict its file permissions.
+Version 42 is a canary release. It gets a small share of traffic while the team checks for problems. The rule is simple. Hold the rollout if more than 1% of v42 requests fail.
 
-## Prepare the exercise
+In the demo, a lead agent asks a second Claude Code session to check the numbers without telling it what answer to expect. You can open either terminal and watch the work. When the two agree, the lead records the evidence in one task that you can read after both sessions end.
 
-1. [Connect Claude Code or Codex](README.md#connect-claude-code-or-codex) on a computer running Mimux with tmux or herdr-core. Use a [pwf project](tasks/projects.md#creating) with a Git checkout and a task directory. The example uses Claude Code in both sessions. If Codex leads, the reviewer still needs Claude Code signed in and connected to both MCP servers. Both agents use model quota.
-2. Create `rollout.csv` at the root of the practice checkout registered with Mimux. That is where the reviewer starts. Version 42 is a canary, a release receiving a small share of traffic before a wider rollout.
+## Follow the handoff
 
-   ```csv
-   version,requests,errors
-   v41,400,0
-   v42,100,8
-   ```
+The agents use the Model Context Protocol (MCP) to call tools in two programs. **Mimux** manages the terminals. **pwf** keeps the assignment, its owner and the decision.
 
-3. Use your project ID in place of `ATL`. Create the review task and note the ID pwf prints. The example uses `ATL-0001`.
+| In the video | What to look for |
+| --- | --- |
+| **00:05 · Request** | “Coordinate a review of ATL-0001. Get a second opinion.” The lead reads the task with `task_get` and takes responsibility with `task_claim`. |
+| **00:20 · Delegation** | `agent_dispatch` starts Claude Code in a new project session, `atlas-1`. The reviewer gets the task ID and instructions. The lead keeps the claim. |
+| **00:27 · Review** | In the second tab, the reviewer reads the task and calculates error rates from `rollout.csv`. It replies in its terminal. |
+| **00:37 · Verification** | The lead reads that terminal with `session_read` and checks the original CSV independently. |
+| **00:47 · Decision** | The lead saves the decision and supporting figures with `task_update`. This completes the review without deploying anything. |
 
-   ```sh
-   pwf task add ATL 'Review the canary' --body 'Compare error rates in rollout.csv. Hold v42 if errors exceed 1%. Report only. No deploy.'
-   ```
+## Try it in a practice project
 
-4. Open a project terminal in Mimux and start the lead agent. Ask it to call Mimux’s `status` and pwf’s `task_get` for your task. Check the project, title and rule before delegating. If a tool is missing, check the registration and restart the agent.
+[Connect Claude Code or Codex](README.md#connect-claude-code-or-codex) to Mimux and pwf on a computer with tmux or herdr-core and a POSIX shell. The video uses Claude Code for both sessions. Codex can lead, but the reviewer in this example needs Claude Code signed in and connected to both MCP servers. Both sessions use model quota.
 
-## Run the review
+Use a [pwf project](tasks/projects.md#creating) with a disposable Git checkout and a task directory. The agents share the checkout. Asking them to leave files unchanged does not restrict their permissions.
 
-1. **Give the lead the assignment.** Replace the project, task and model with your own. The short request “Coordinate a review of ATL-0001. Get a second opinion.” assumes the lead already knows the workflow. For a fresh session, send the full instructions below.
+### 1. Give both agents the same evidence
 
-   > Coordinate a review of ATL-0001 in project ATL. Get a second opinion. Use pwf to read and claim the task. Stop if someone else owns it. Use Mimux to dispatch one Claude reviewer with model claude-haiku-5-5 in a new project session. Give it the task ID and ask it to read the task and rollout.csv, calculate both error rates and recommend a decision. Tell it to report in its session without claiming the task, editing files, delegating or deploying. Find that agent and read its answer. Independently check the CSV. If the evidence agrees, close the review in pwf with the numbers and the decision. Otherwise leave it open and explain the disagreement. Do not change the checkout or deploy.
+Save this sample as `rollout.csv` at the root of the checkout registered with Mimux.
 
-2. **Check ownership.** The lead calls pwf’s `task_get` and `task_claim` with `{"id":"ATL-0001"}`. A claim tells other agents who owns the work. The reviewer reads the task with `task_get` and leaves the claim with the lead.
-3. **Inspect the handoff.** The lead calls Mimux’s `agent_dispatch`. This is an example of the tool arguments you can inspect in the agent transcript. In Claude Code, press **Ctrl + O** to toggle the detailed transcript. The JSON below shows what the lead sends to Mimux.
+```csv
+version,requests,errors
+v41,400,0
+v42,100,8
+```
 
-   ```json
-   {
-     "project": "ATL",
-     "agent": "claude",
-     "model": "claude-haiku-5-5",
-     "prompt": "Review ATL-0001. Read the task and rollout.csv. Report error rates and a decision here. No edits, claims, delegation or deploys."
-   }
-   ```
+Replace `ATL` with your project ID and note the task ID pwf prints.
 
-   Look for the returned session, such as `atlas-1`, and pane, the terminal within it. Mimux normally adds the new session as a tab. Open it to see the reviewer work. The dispatch starts the agent. It does not transfer ownership or wait for a verdict.
-4. **Follow the reviewer.** The lead calls `agent_find` with `{}` and matches the returned agent ID or session in the list. Use the [Agents panel](gui/agents.md) to see who needs attention.
-5. **Read the reply.** The lead calls `session_read` with `{"session":"atlas-1"}`, substituting the actual session name. An initial idle state or a screen with just the prompt is not a result. If startup times out, inspect the returned session for a permission prompt or an error before attempting another dispatch.
-6. **Verify the decision.** Compare the reply with the source rows. Version 41 had 0 errors in 400 requests. Version 42 had 8 in 100, or **8%**. That exceeds the task’s 1% limit, so the recommendation is **hold v42**. If the reviewer has no answer yet, leave the review open.
-7. **Record the result.** Once the lead verifies the figures, it calls pwf’s `task_update` with a report. Finishing this task records the review decision. It does not trigger a deployment.
+```sh
+pwf task add ATL 'Review the canary' --body 'Compare error rates in rollout.csv. Hold v42 if errors exceed 1%. Report only. No deploy.'
+```
 
-   ```json
-   {
-     "id": "ATL-0001",
-     "status": "done",
-     "report": "Hold v42. Its 8/100 errors (8%) exceed the 1% limit. v41 had 0/400. The independent review agrees. No deployment."
-   }
-   ```
+### 2. Start the lead in a Mimux project terminal
 
-   **Check what persisted.** Run `pwf task get ATL-0001` with your task ID. Look for the completion time and the report. A teammate can now read the decision without reopening either conversation.
+Ask it to call Mimux’s `status` and pwf’s `task_get` for your task. Check the project, title and rule. If a tool is missing, check the registration and restart the agent.
+
+The short prompt in the video assumes the lead knows the workflow. For a fresh session, use this prompt with your project ID, task ID and an available Claude model.
+
+> Coordinate a review of ATL-0001 in project ATL. Read and claim the task through pwf. Stop if someone else owns it.
+>
+> Use Mimux’s agent_dispatch to start one Claude reviewer with model claude-haiku-5-5 in a new project session. Ask it to read ATL-0001 and rollout.csv, calculate both error rates and recommend a decision in its terminal. Tell it to leave the task claim with me and avoid edits, further delegation and deployments.
+>
+> Find the reviewer with agent_find and read its reply with session_read. Check the CSV yourself. If the figures and decisions agree, close the review in pwf with the numbers and the decision. If the reviewer has no answer or you disagree, leave the task open and explain why. Do not edit the checkout or deploy.
+
+### 3. Inspect the second session
+
+Look for a call like this in the lead’s transcript.
+
+```json
+{
+  "project": "ATL",
+  "agent": "claude",
+  "model": "claude-haiku-5-5",
+  "prompt": "Review ATL-0001. Read the task and rollout.csv. Report error rates and a decision here. No edits, claims, delegation or deploys."
+}
+```
+
+Open the tab matching the returned session name. The dispatch can return before the reviewer starts working. If the tab looks idle, check the [Agents panel](gui/agents.md) and inspect the session for a permission prompt or startup error before retrying. The lead can inspect the same terminal with `session_read` using `{"session":"atlas-1"}` in the example.
+
+### 4. Verify the saved decision
+
+Run this with your task ID.
+
+```sh
+pwf task get ATL-0001
+```
+
+Look for the completion time and a report with the following evidence.
+
+> **Hold v42.** Eight of 100 requests failed (8%), above the 1% limit. The previous version had zero failures in 400 requests (0%). Both reviewers agree.
