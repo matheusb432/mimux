@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, create_project_error_message, use_i18n};
-use mimux_models::ProjectId;
+use mimux_models::ProjectName;
 
 use super::{
     project_create_tour::PROJECT_CREATE_TOUR,
@@ -26,7 +26,7 @@ use crate::{
 
 fn report_create_project_result(
     result: Result<(), crate::shared::grpc::RequestError>,
-    submitted_project_id: RwSignal<Option<ProjectId>>,
+    submitted_project_name: RwSignal<Option<ProjectName>>,
     dirty: RwSignal<bool>,
     toasts: ToastContext,
     locale: Locale,
@@ -34,19 +34,19 @@ fn report_create_project_result(
 ) {
     match result {
         Ok(()) => {
-            let Some(project_id) = submitted_project_id.get_untracked() else {
+            let Some(project_name) = submitted_project_name.get_untracked() else {
                 return;
             };
             dirty.set(false);
             toasts.success(td_string!(
                 locale,
                 project_create.created,
-                project_id = project_id.as_ref()
+                project_name = project_name.as_ref()
             ));
             app_navigation.terminal.picker();
         }
         Err(error) => {
-            submitted_project_id.set(None);
+            submitted_project_name.set(None);
             toasts.error(report_request_error(
                 "creating a project failed",
                 locale,
@@ -62,14 +62,14 @@ pub(crate) fn ProjectCreateView() -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
-    let submitted_project_id = RwSignal::new(None::<ProjectId>);
+    let submitted_project_name = RwSignal::new(None::<ProjectName>);
     let profile = crate::views::profiles::api::query::use_get_active_profile();
     let dirty = RwSignal::new(false);
     use_unsaved_changes(move || dirty.get());
     let create_project = use_create_project(move |result| {
         report_create_project_result(
             result,
-            submitted_project_id,
+            submitted_project_name,
             dirty,
             toasts,
             i18n.get_locale_untracked(),
@@ -98,7 +98,7 @@ pub(crate) fn ProjectCreateView() -> impl IntoView {
                                 .flatten() else {
                                 return;
                             };
-                            submitted_project_id.set(Some(values.project_id.clone()));
+                            submitted_project_name.set(Some(values.metadata.display_name.clone()));
                             create_project
                                 .dispatch_local(CreateProject {
                                     profile_id: Some(profile.id()),

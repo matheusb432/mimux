@@ -66,25 +66,25 @@ pub(super) fn ProfileProjectRow(
     let drag_label = td_string!(
         i18n.get_locale(),
         profile_projects.drag,
-        project_id = project_id.as_ref()
+        project_name = display_name.as_str()
     );
     let menu_label = td_string!(
         i18n.get_locale(),
         profile_projects.actions,
-        project_id = project_id.as_ref()
+        project_name = display_name.as_str()
     );
     let action_label = if selected {
         td_string!(
             i18n.get_locale(),
             profile_projects.remove_from,
-            project_id = project_id.as_ref(),
+            project_name = display_name.as_str(),
             profile_name = profile_name.as_str()
         )
     } else {
         td_string!(
             i18n.get_locale(),
             profile_projects.add_to,
-            project_id = project_id.as_ref(),
+            project_name = display_name.as_str(),
             profile_name = profile_name.as_str()
         )
     };

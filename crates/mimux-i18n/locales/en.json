@@ -176,14 +176,14 @@
     "search_placeholder": "Project name or ID",
     "close_search": "Close project search",
     "no_matches": "No projects match your search.",
-    "open_project": "Open {{ project_id }} settings"
+    "open_project": "Open {{ project_name }} settings"
   },
   "project_create": {
     "title": "New project",
     "back_to_projects": "Back to projects",
     "details": "project details",
     "create": "Create project",
-    "created": "Created project \"{{ project_id }}\""
+    "created": "Created project \"{{ project_name }}\""
   },
   "project_form": {
     "quick_read": {
@@ -261,7 +261,7 @@
     "metadata": "project metadata",
     "save": "Save changes",
     "unsaved": "Unsaved",
-    "updated": "Updated project \"{{ project_id }}\"",
+    "updated": "Updated project \"{{ project_name }}\"",
     "no_changes": "No project changes to save.",
     "confirm_update_title": "Save project changes?",
     "confirm_update_description": "Existing tmux or herdr-core sessions are not renamed, moved, or cleaned up.",
@@ -271,16 +271,16 @@
     "paused_hint": "Hidden from profiles, Files, and Terminal",
     "unmanaged_hint": "Out of management and hidden wherever a paused project is; `mimux project manage` brings it back",
     "pause": "Pause project",
-    "pause_title": "Pause \"{{ project_id }}\"?",
+    "pause_title": "Pause \"{{ project_name }}\"?",
     "pause_description": "Mimux hides it from profiles, Files, and Terminal. Memberships are retained without their old order, and resuming appends it to each profile. Existing tmux or herdr-core sessions stay unchanged.",
-    "paused_project": "Paused project \"{{ project_id }}\"",
-    "resumed_project": "Resumed project \"{{ project_id }}\"",
+    "paused_project": "Paused project \"{{ project_name }}\"",
+    "resumed_project": "Resumed project \"{{ project_name }}\"",
     "danger_zone": "danger zone",
     "delete": "Delete project",
     "delete_hint": "Permanently remove this catalog entry and all profile memberships.",
-    "delete_title": "Delete \"{{ project_id }}\"?",
+    "delete_title": "Delete \"{{ project_name }}\"?",
     "delete_description": "This permanently removes the project, its profile memberships, and pwf's and gtl's settings for it; its task files stay. Existing tmux or herdr-core sessions are not cleaned up.",
-    "deleted": "Deleted project \"{{ project_id }}\""
+    "deleted": "Deleted project \"{{ project_name }}\""
   },
   "project_update_warnings": {
     "mux_session_renamed_title": "Session \"{{ current }}\" will not be renamed.",
@@ -499,7 +499,7 @@
     "add_project": "Add project",
     "new_project": "New project…",
     "full": "Profile full. Remove a project to add another.",
-    "added": "{{ project_id }} added",
+    "added": "{{ project_name }} added",
     "removed": "{{ project }} removed from profile",
     "remove_from_profile": "Remove {{ project_name }} from profile",
     "undo": "Undo",
@@ -508,6 +508,7 @@
     "profile_empty": "No projects in this profile.",
     "available": "Available",
     "available_empty": "No more projects are available.",
+    "home_available_empty": "No other projects yet. Use New project to add a folder.",
     "loading": "Loading tracked projects",
     "load_failed": "Couldn't load tracked projects",
     "no_tracked": "No tracked projects",
@@ -518,12 +519,12 @@
     "no_matches": "No projects match this filter.",
     "help_label": "About project gestures",
     "help": "Tap + to include an available project. Drag selected projects by their grips to reorder, or use their row menu to move or remove them. You can also swipe left to add or remove.",
-    "drag": "Drag {{ project_id }} to reorder",
-    "actions": "Project actions for {{ project_id }}",
+    "drag": "Drag {{ project_name }} to reorder",
+    "actions": "Project actions for {{ project_name }}",
     "move_to_end": "Move to end",
     "move_to_start": "Move to start",
-    "remove_from": "Remove {{ project_id }} from {{ profile_name }}",
-    "add_to": "Add {{ project_id }} to {{ profile_name }}",
+    "remove_from": "Remove {{ project_name }} from {{ profile_name }}",
+    "add_to": "Add {{ project_name }} to {{ profile_name }}",
     "remove": "Remove"
   },
   "directory_picker": {
@@ -554,7 +555,7 @@
     "title": "Project appearance",
     "description": "Choose an icon and a preset or custom color.",
     "save": "Save appearance",
-    "updated": "Updated appearance for \"{{ project_id }}\"",
+    "updated": "Updated appearance for \"{{ project_name }}\"",
     "invalid_icon": "The selected icon is invalid",
     "color_group": "Project color",
     "custom_color_input": "Choose a custom project color",
@@ -602,9 +603,9 @@
   "terminal_errors": {
     "connection_lost": "Lost the connection to {{ gateway }}",
     "terminal_closed": "The terminal closed",
-    "retry_exhausted": "Lost the connection to {{ gateway }} after {{ attempts_max }} tries",
     "terminals_unreachable": "{{ gateway }} answers, but its terminals can't be reached. Run mimux doctor there to check the firewall.",
     "webtransport_missing": "This browser can't show terminals because it lacks WebTransport. Update it or use another browser.",
+    "retry_exhausted": "Lost the connection to {{ gateway }} after {{ attempts_max }} tries",
     "connection_failed": "Connection failed",
     "session_not_found": "No multiplexer session exists with name {{ session_name }}.",
     "session_inspection_failed": "Terminal availability could not be checked.",
@@ -1690,10 +1691,10 @@
     "keybar_title": "Keybar",
     "keybar_body": "Send keys your phone keyboard lacks, such as Esc, Tab, Ctrl, and arrows. Swipe it for more keys, and hold an arrow to repeat it.",
     "palette_title": "Command palette",
+    "palette_joysticks_body": "This button opens a radial menu of saved actions and commands. The other round controls are joysticks: drag the left one for arrow keys and the right one to scroll.",
     "palette_body": "The command palette button opens a radial menu of saved actions and commands. It is a floating control, like the D-pad and scroll joystick you can add to a layout.",
     "customize_title": "Make it yours",
     "customize_body": "Tap the gear to open this project's settings and pick its terminal layout, then edit its keybar, command palette menu, and floating controls."
-    "palette_joysticks_body": "This button opens a radial menu of saved actions and commands. The other round controls are joysticks: drag the left one for arrow keys and the right one to scroll.",
   },
   "files_tour": {
     "path_title": "Where you are",
@@ -1727,7 +1728,7 @@
     "name_title": "Name it",
     "name_body": "The display name labels the project in tabs and lists.",
     "advanced_title": "Advanced",
-    "advanced_body": "Set the project ID and the multiplexer session name, which follows the ID until you edit it. You can also pick an upload folder and hide Git-ignored files.",
+    "advanced_body": "Set the project ID and the multiplexer session name, which starts as the folder's name. You can also choose what quick read shows, pick an upload folder and hide Git-ignored files.",
     "create_title": "Create",
     "create_body": "Create adds the project to the active profile and returns Home."
   },
@@ -1969,8 +1970,8 @@
     "loading": "Loading tasks…",
     "none": "No open tasks",
     "unavailable": "Tasks could not be read: {{ reason }}",
-    "hidden_one": "{{ count }} more not shown",
     "project_unknown": "No tasks set up for this project. Add it with pwf project add on your computer.",
+    "hidden_one": "{{ count }} more not shown",
     "hidden_other": "{{ count }} more not shown",
     "running": "running",
     "waiting": "waiting",

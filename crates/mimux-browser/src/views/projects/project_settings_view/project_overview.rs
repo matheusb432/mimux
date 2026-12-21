@@ -242,7 +242,7 @@ fn ProjectGroup(
                     let open_project_label = td_string!(
                         i18n.get_locale(),
                         project_overview.open_project,
-                        project_id = project_id_label.as_str()
+                        project_name = display_name.as_str()
                     );
                     view! {
                         <SettingsRow

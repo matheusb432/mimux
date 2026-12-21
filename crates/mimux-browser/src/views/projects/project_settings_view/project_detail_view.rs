@@ -153,7 +153,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
         }
     });
     let project_id = project.id().clone();
-    let project_id_label = project_id.to_string();
+    let project_name = project.display_name().to_string();
     let project_deleted = RwSignal::new(false);
     let metadata_dirty = RwSignal::new(false);
     let appearance_state = ProjectAppearanceEditorState::new(project.appearance().clone());
@@ -164,15 +164,27 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
     let pending_update = RwSignal::new(None::<UpdateProject>);
     let update_warnings = RwSignal::new(ProjectUpdateWarnings::default());
     let update_confirmation_open = RwSignal::new(false);
-    let updated_project_id = project_id_label.clone();
+    let current_metadata = StoredValue::new(ProjectMetadata::from(&project));
+    let pending_metadata = Signal::derive(move || {
+        pending_update.get().map(|update| {
+            current_metadata
+                .get_value()
+                .with_changes(update.changes().clone())
+        })
+    });
+    let previous_project_name = project_name.clone();
     let update_project = use_update_project(move |result| match result {
         Ok(()) => {
             update_confirmation_open.set(false);
             metadata_dirty.set(false);
+            let updated_project_name = pending_metadata.get_untracked().map_or_else(
+                || previous_project_name.clone(),
+                |metadata| metadata.display_name.to_string(),
+            );
             toasts.success(td_string!(
                 i18n.get_locale_untracked(),
                 project_detail.updated,
-                project_id = updated_project_id.as_str()
+                project_name = updated_project_name.as_str()
             ));
         }
         Err(error) => {
@@ -195,23 +207,15 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
             update_project.dispatch_local(update.acknowledging(update_warnings.get_untracked()));
         }
     });
-    let current_metadata = StoredValue::new(ProjectMetadata::from(&project));
-    let pending_metadata = Signal::derive(move || {
-        pending_update.get().map(|update| {
-            current_metadata
-                .get_value()
-                .with_changes(update.changes().clone())
-        })
-    });
 
-    let appearance_project_label = project_id_label.clone();
+    let appearance_project_name = project_name.clone();
     let set_project_appearance = use_set_project_appearance(move |result| match result {
         Ok(()) => {
             appearance_state.mark_saved();
             toasts.success(td_string!(
                 i18n.get_locale_untracked(),
                 project_appearance.updated,
-                project_id = appearance_project_label.as_str()
+                project_name = appearance_project_name.as_str()
             ));
         }
         Err(error) => {
@@ -224,12 +228,12 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
         }
     });
 
-    let paused_project_id = project_id_label.clone();
+    let paused_project_name = project_name.clone();
     let pause_project = use_pause_project(move |result| match result {
         Ok(()) => toasts.success(td_string!(
             i18n.get_locale_untracked(),
             project_detail.paused_project,
-            project_id = paused_project_id.as_str()
+            project_name = paused_project_name.as_str()
         )),
         Err(error) => {
             toasts.error(report_request_error(
@@ -241,12 +245,12 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
         }
     });
 
-    let resumed_project_id = project_id_label.clone();
+    let resumed_project_name = project_name.clone();
     let resume_project = use_resume_project(move |result| match result {
         Ok(()) => toasts.success(td_string!(
             i18n.get_locale_untracked(),
             project_detail.resumed_project,
-            project_id = resumed_project_id.as_str()
+            project_name = resumed_project_name.as_str()
         )),
         Err(error) => {
             toasts.error(report_request_error(
@@ -258,14 +262,14 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
         }
     });
 
-    let deleted_project_id = project_id_label.clone();
+    let deleted_project_name = project_name.clone();
     let delete_project = use_delete_project(move |result| match result {
         Ok(()) => {
             project_deleted.try_set(true);
             toasts.success(td_string!(
                 i18n.get_locale_untracked(),
                 project_detail.deleted,
-                project_id = deleted_project_id.as_str()
+                project_name = deleted_project_name.as_str()
             ));
             app_navigation.terminal.picker();
         }
@@ -297,8 +301,8 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
         t_string!(i18n, project_detail.unmanaged_hint).to_owned()
     });
     let app_bar_title = project.display_name().to_string();
-    let pause_dialog_project_id = project_id_label.clone();
-    let delete_dialog_project_id = project_id_label;
+    let pause_dialog_project_name = project_name.clone();
+    let delete_dialog_project_name = project_name;
     let pause_confirmation_open = RwSignal::new(false);
     let active_pending =
         Signal::derive(move || pause_project.pending().get() || resume_project.pending().get());
@@ -521,7 +525,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                                     title=td_string!(
                                         i18n.get_locale(),
                                    project_detail.pause_title,
-                                   project_id = pause_dialog_project_id.as_str()
+                                   project_name = pause_dialog_project_name.as_str()
                                     )
                                     description=t_string!(i18n, project_detail.pause_description)
                                 >
@@ -565,7 +569,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                                     title=td_string!(
                                         i18n.get_locale(),
                                        project_detail.delete_title,
-                                       project_id = delete_dialog_project_id.as_str()
+                                       project_name = delete_dialog_project_name.as_str()
                                     )
                                     description=t_string!(i18n, project_detail.delete_description)
                                 >

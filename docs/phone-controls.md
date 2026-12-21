@@ -32,7 +32,7 @@ If it isn't, install `hc` and [switch to herdr-core](platform-installation.md#ch
    )
    ```
 
-2. On the phone, choose **Home → Add project → New project…**, enter the printed `Atlas` path and tap **Create project**. Keep the `atlas.git` folder beside it, since it is the remote.
+2. On the phone, choose **Home → Add project**, then **New project…** unless the form is already open. Enter the printed `Atlas` path and tap **Create project**. Keep the `atlas.git` folder beside it, since it is the remote.
 
 ## Set up the controls
 

@@ -20,14 +20,12 @@ use crate::{
     shared::{
         field_errors::FieldErrors,
         ui::{
-            button::ButtonType,
+            button::{Button, ButtonType},
             checkbox::Checkbox,
             field_label::FieldLabel,
             folder_picker::{FolderPicker, FolderPickerDirectory, FolderPickerLabels},
             guided_tour::GuidedTourAnchor,
-            icon_button::{IconButton, IconButtonVariant},
             list_item_text::ListItemText,
-            lucide_icon::LucideIcon,
             text_input::{TextInput, TextInputSurface},
         },
     },
@@ -413,11 +411,6 @@ pub(super) fn ProjectForm(
                     disabled=fields_disabled
                     required=true
                 />
-                <quick_read_field::QuickReadField
-                    mode=quick_read_mode
-                    extensions=viewable_extensions
-                    disabled=fields_disabled
-                />
                 <details
                     class="project-form-advanced"
                     open=move || !creating || submission_attempted.get()
@@ -451,6 +444,11 @@ pub(super) fn ProjectForm(
                             error=mux_session_name_error
                             disabled=fields_disabled
                             required=true
+                        />
+                        <quick_read_field::QuickReadField
+                            mode=quick_read_mode
+                            extensions=viewable_extensions
+                            disabled=fields_disabled
                         />
                         <UploadDirectoryField
                             initial=initial_upload_directory.get_value()
@@ -508,15 +506,9 @@ pub(super) fn ProjectForm(
                 .then(|| {
                     view! {
                         <div class="project-create-actions" data-tour=CREATE_TOUR_ANCHOR.value()>
-                            <IconButton
-                                variant=IconButtonVariant::Primary
-                                button_type=ButtonType::Submit
-                                aria_label=submit_label
-                                aria_busy=pending
-                                disabled=fields_disabled
-                            >
-                                <LucideIcon icon=icondata::LuPlus size=24 />
-                            </IconButton>
+                            <Button button_type=ButtonType::Submit loading=pending>
+                                {submit_label}
+                            </Button>
                         </div>
                     }
                 })}

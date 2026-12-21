@@ -64,16 +64,26 @@ pub(super) fn HomeAddProject() -> impl IntoView {
     });
     let disabled = Signal::derive(move || full.get() || membership.pending());
     let navigation = use_app_navigation();
+    let projects = use_list_projects();
+    let catalog_empty = Memo::new(move |_| {
+        projects
+            .get()
+            .is_some_and(|projects| projects.is_ok_and(|projects| projects.is_empty()))
+    });
 
     view! {
         <DialogRoot open trigger_test_id=ADD_TRIGGER>
             <ListRow
                 attr:data-home-add-project=""
                 attr:data-tour=super::home_tour::CHOOSE_PROJECTS_ANCHOR.value()
-                attr:aria-haspopup="dialog"
+                attr:aria-haspopup=move || (!catalog_empty.get()).then_some("dialog")
                 test_id=ADD_TRIGGER
                 disabled=Signal::derive(move || profile.with(Option::is_none))
                 on_click=Callback::new(move |()| {
+                    if catalog_empty.get_untracked() {
+                        navigation.settings.project_create();
+                        return;
+                    }
                     query.set(String::new());
                     added.set(None);
                     show_results.set(true);
@@ -231,7 +241,7 @@ fn CatalogResults(
                 }>
                     {move || {
                         let message = if query.get().trim().is_empty() {
-                            t_string!(i18n, profile_projects.available_empty).to_owned()
+                            t_string!(i18n, profile_projects.home_available_empty).to_owned()
                         } else {
                             t_string!(i18n, profile_projects.no_matches).to_owned()
                         };
@@ -333,7 +343,7 @@ fn project_choice(
             td_string!(
                 i18n.get_locale(),
                 profile_projects.added,
-                project_id = label_name.as_str()
+                project_name = label_name.as_str()
             )
         } else {
             profile.with(|profile| {
@@ -343,7 +353,7 @@ fn project_choice(
                 td_string!(
                     i18n.get_locale(),
                     profile_projects.add_to,
-                    project_id = label_name.as_str(),
+                    project_name = label_name.as_str(),
                     profile_name = profile_name
                 )
             })

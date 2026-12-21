@@ -15,7 +15,7 @@ The agents use the Model Context Protocol (MCP) to call tools in two programs. *
 3. **Fix the installer.** The Forge agent reproduces the failure, changes the source path from `build/` to `dist/` and runs the installer again.
 4. **Verify from Orbit.** The lead reads the Forge terminal with `session_read`, runs the installed program with `--version` and closes the task with the result.
 
-To do this with your own projects, add both to Mimux with **Home → Add project → New project…** and [connect your agents](README.md#connect-claude-code-or-codex). Give the lead the tooling project ID, the failing command and the check that should pass after the fix. You can inspect either session from the [Agents panel](gui/agents.md).
+To do this with your own projects, add both to Mimux with **Home → Add project**, then **New project…** unless the form is already open, and [connect your agents](README.md#connect-claude-code-or-codex). Give the lead the tooling project ID, the failing command and the check that should pass after the fix. You can inspect either session from the [Agents panel](gui/agents.md).
 
 ## Try a two-agent release review
 
