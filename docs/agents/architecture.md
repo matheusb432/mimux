@@ -84,7 +84,7 @@ The CLI reaches server resources through the shared client and desktop-local act
 | VT implementation | [Engine](../../crates/mimux-terminal-engine/src/lib.rs) hides libghostty-vt types; [sys patch](../../vendor/libghostty-vt-sys/MIMUX-PATCH.md) and [safe-wrapper patch](../../vendor/libghostty-vt/MIMUX-PATCH.md) document pins, bindings, offline fetch, and upgrades. |
 | Launcher files and development PTY | [Wire encoding](../../crates/mimux-wire/src/desktop_entry.rs) and [GUI PTY](../../crates/mimux-gui/src/tab_terminal/program.rs) avoid an infrastructure dependency. |
 
-Read [Terminal client architecture](../terminal-client-architecture.md) when adding a native client or replacing the renderer.
+Read [Terminal client architecture](terminal-client-architecture.md) when adding a native client or replacing the renderer.
 Native lifecycle adapters register current-user services; CLI process/listener health stays separate from platform mechanics.
 [Platform installation](../platform-installation.md) and [native verification](verification.md#native-platforms) cover setup and checks.
 

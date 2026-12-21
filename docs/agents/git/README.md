@@ -4,6 +4,24 @@ Mimux-server hosts gtl's gRPC services, watches project and worktree status, and
 `gtl` and its terminal UI connect through [mimux-server's local socket](../backend.md#local-socket). Mimux clients, including mimux-gui's [git window](../../gui/git.md), use the authenticated listener.
 See [Architecture](../architecture.md#crate-owners) for how the git module fits into the workspace.
 
+```mermaid
+flowchart TB
+    subgraph frontends["Frontend process roots"]
+        cli["gtl-cli<br/>Terminal commands"]
+        window["mimux-gui<br/>Git window"]
+    end
+    client["gtl-client<br/>Client adapters"]
+    server["gtl-server<br/>Git module in mimux-server"]
+    application["gtl-application<br/>Use cases and ports"]
+    infra["gtl-infra<br/>Concrete adapters and offline HTML"]
+
+    cli --> client
+    window -->|"Authenticated gRPC"| client
+    client -->|"Native gRPC"| server
+    server -->|"Executes"| application
+    application -->|"Calls injected adapters"| infra
+```
+
 ## Crates
 
 CLI syntax comes from the Clap definitions and comments in `crates/gtl-cli/src/cli.rs`.

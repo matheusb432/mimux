@@ -5,12 +5,12 @@ Register the vault through [`pwf project add-vault`](projects.md).
 > [!IMPORTANT]
 > The vault root must contain a `.obsidian` folder.
 
-PWF stores task and study-note Markdown in the configured task directory. You can edit these files with Obsidian or any text editor.
+pwf stores task and study-note Markdown in the configured task directory. You can edit these files with Obsidian or any text editor.
 
 ## Task removal
 
 > [!CAUTION]
-> Removing a task from a vault project moves its note to the vault's `.trash` folder. The folder must already exist. When a filename is taken, PWF uses the next numbered name, such as `APP-0001 (1).md`.
+> Removing a task from a vault project moves its note to the vault's `.trash` folder. The folder must already exist. When a filename is taken, pwf uses the next numbered name, such as `APP-0001 (1).md`.
 
 ## Generated index
 

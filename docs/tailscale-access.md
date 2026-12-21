@@ -1,153 +1,56 @@
-# Private Mimux access with Tailscale
+# Reach Mimux through Tailscale
 
-Mimux keeps its primary HTTP listener on loopback. Tailscale Serve can publish that listener as a private HTTPS address for devices in the same tailnet. Both addresses require [pairing](connections.md) for access to your workspace. The [Android app's update information and signed downloads](android.md#updating-over-tailscale) are available without pairing at either address.
-
-Mimux does not install, authenticate, or administer Tailscale. It never enables Tailscale Funnel. The `mimux` CLI manages only the node-level HTTPS root handler that targets the configured Mimux port.
+Tailscale is a private network between your own devices. With it, your phone reaches Mimux at an HTTPS address such as `https://desk.example-tailnet.ts.net`, at home or away. The address works only inside your Tailscale network, and devices still have to [pair](connections.md) before they can open your workspace.
 
 ## Prerequisites
 
-1. [Install Tailscale](https://tailscale.com/download) 1.52 or newer on the Mimux host and each viewing device.
-2. Authenticate the devices into the same tailnet. On the host, the standard interactive command is:
+1. [Install Tailscale](https://tailscale.com/download) on the computer and the phone. The computer needs version 1.52 or later, and an iPhone needs 1.106.3 or later because of a [bug in older versions](connection-troubleshooting.md#an-iphone-loses-tailscale-for-minutes-at-a-time).
+2. Sign in to the same Tailscale network on both. On Linux, run `sudo tailscale up` and follow the link it prints.
+3. In your Tailscale network's DNS settings, turn on [MagicDNS](https://tailscale.com/docs/features/magicdns), which gives devices names, and [HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates).
+4. On Linux, let your user change Tailscale's settings without `sudo`:
 
    ```sh
-   tailscale up
+   sudo tailscale set --operator=$USER
    ```
 
-3. Enable [MagicDNS](https://tailscale.com/docs/features/magicdns) and [HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) for the tailnet.
-4. Ensure the host user can change Tailscale Serve configuration. Tailscale operator access and tailnet policy remain the user's responsibility.
-5. Install Mimux and run `mimux connect` to prepare the local service and open Connections.
+The phone needs only Tailscale and a browser.
 
-The viewing device does not need the Mimux CLI. It needs only Tailscale and a browser.
-
-## Supported flow
-
-Run the following command to enable private access.
+## Turn it on
 
 ```sh
 mimux tailscale enable
+mimux connect
 ```
 
-This command configures HTTPS port 443 and path `/` to proxy to `http://127.0.0.1:7681`. It prints the stable node MagicDNS URL, such as `https://host.example-tailnet.ts.net`.
+The first command publishes Mimux at the computer's Tailscale address and prints it. The second starts Mimux if needed and prints a [pairing code](connections.md#pair-your-phone).
 
-Enabling access does not start Mimux and does not require `mimux-server` to be running. Check the mapping and local server independently:
+If the page opens but terminals stay empty, a firewall is probably [blocking the terminal connection](connection-troubleshooting.md#the-app-opens-but-terminals-stay-empty), which goes to the computer directly over UDP.
 
-```sh
-mimux tailscale status
-mimux status
-```
+To check either side, run `mimux tailscale status` for the address and `mimux status` for Mimux itself. If you use another port, see [changing the port](platform-installation.md#change-the-port).
 
-The root Serve mapping carries the embedded browser client and ordinary RPCs. Terminals, activity, profile tabs, and pairing updates use a shared WebTransport connection directly to the computer over UDP, normally port 7681. Permit that port on `tailscale0`; Tailscale Serve does not proxy it. The application supplies its certificate hashes and one-use connection ticket automatically. Run `mimux pair --via tailscale` or choose Pair through Tailscale in Connections and enter the pairing code in the phone PWA. See [the WebTransport phone test steps](connections.md#webtransport-streams).
-
-Run the following command to remove the Mimux mapping.
+## Turn it off
 
 ```sh
 mimux tailscale disable
 ```
 
-Disable removes only the root `/` handler when it targets Mimux. It preserves other paths, ports, and named Tailscale Services. Enable refuses root handlers for other services, TCP forwarding or Funnel on port 443, and mixed configurations. Disable refuses root handlers for other services, Mimux handlers published by Funnel, and Mimux handlers stored under a different Tailscale name. A rename can leave such a handler behind. In that case `tailscale serve` cannot remove the handler on its own, and `tailscale serve reset` clears the entire Serve and Funnel configuration for the machine. Disable has no force option. Disable reads the Serve configuration before the node's state, so while no handler targets Mimux it reports access disabled even when Tailscale is stopped or logged out.
+This removes only Mimux's own entry and leaves your other Tailscale Serve entries alone.
 
-## Port and machine-readable status
+## If something else uses the address
 
-The local Mimux port resolves in this order:
+Mimux uses the root path on HTTPS port 443. If another service has it, `mimux tailscale enable` stops without changing anything. The same happens when port 443 is used for TCP forwarding or for Funnel, Tailscale's public access. Move the other service to a different path or port, then try again. Mimux never turns Funnel on.
 
-1. `--port`
-2. `MIMUX_PORT`
-3. `server.port` in the Mimux TOML configuration
-4. `7681`
+If you renamed the computer in Tailscale while Mimux was published, the old entry can stay behind under the old name. Only `tailscale serve reset` clears it, and that removes every Serve and Funnel entry on the computer, so note down the ones you need first.
 
-The product CLI does not load dotenv files. Run `mimux setup` after changing the port so the registered service and Tailscale commands use the same value.
+## Set it up by hand
 
-Both status commands and the Tailscale actions support versioned JSON:
+These commands do the same as Mimux's for the default port.
 
 ```sh
-mimux status --json
-mimux tailscale status --json
-mimux tailscale enable --json
-mimux tailscale disable --json
-```
-
-Each JSON object has `"schema_version": 1` and a typed `state`. Expected inactive or conflict states still emit JSON to stdout.
-With `--json`, enable and disable print the same report as `mimux tailscale status --json` for the state they leave behind: `enabled` or `disabled` with exit 0, or `conflict` or `unavailable` with exit 4 or 5.
-Other action failures keep their diagnostic on stderr.
-
-An unavailable Tailscale report includes a stable `code` and a human-readable `reason`.
-The codes are `not_installed`, `not_connected`, `node_missing`, `dns_unavailable`,
-`https_unavailable`, `version_unsupported`, `command_failed`, and `command_timed_out`.
-Consumers classify the code; the reason is diagnostic text whose wording may change.
-The server preserves that category as a Protobuf enum, and the browser decodes it
-before selecting a setup instruction. An older CLI report without a code, an
-unknown code, or an unsupported report version produces `cli_incompatible`, whose
-setup instruction sends the user to [`mimux doctor`](platform-installation.md#checking-the-setup).
-Build and install the matching client and server together when changing this contract.
-
-The server runs status, enable, and disable with `--json` and checks each report
-against its documented exit code. A successful enable or disable RPC returns the
-access the CLI reported. A failed one carries a typed error detail: a conflict
-report becomes `TAILSCALE_CONFLICT`, and every other failure becomes
-`TAILSCALE_UNAVAILABLE` with its unavailable code. An exit without a report is a
-CLI failure; the server keeps its stderr for logs and never classifies it. The
-browser localizes the typed detail and then refreshes the status, because a
-failed change can still apply partially.
-
-An `enabled` report also lists `addresses`, the node's own Tailscale addresses from
-`tailscale status`, which the server's [stream listener](connections.md#webtransport-streams)
-binds.
-
-Each `mimux tailscale` invocation spends at most 10 seconds on all of its
-`tailscale` calls and reports `command_timed_out` when that budget runs out. The
-server stops the CLI two seconds later and reports the same category with
-`UNAVAILABLE`, before the browser's own request deadline.
-
-| Exit code | Meaning |
-| -- | -- |
-| 0 | Healthy, enabled, or successful action |
-| 1 | Unexpected failure |
-| 2 | Invalid invocation or port configuration |
-| 3 | Server stopped or Tailscale mapping disabled |
-| 4 | Unhealthy server or conflicting Serve configuration |
-| 5 | Required executable, Tailscale state, capability, or permission unavailable |
-| 6 | Named project, profile, or terminal layout not found |
-| 7 | A `mimux doctor` check failed |
-
-`mimux status` reads process and TCP listener state locally. Healthy means one `mimux-server` process owns every loopback listener on the configured port. Linux uses `/proc`; macOS and Windows use the platform socket tables through `listeners`. The command does not execute `mimux-server` or call an HTTP or WebTransport endpoint.
-
-## How the server follows the mapping
-
-The server uses the mapping to update the Tailscale name its loopback listener accepts,
-the origin it advertises to workspace peers, and the addresses its stream listener binds.
-Connections, pairing, enable, and disable read the mapping. The
-[server also checks it](../crates/mimux-server/src/tailscale_serve.rs) at these times.
-
-- at startup and periodically after, when the server is not hermetic and no
-  `--webtransport-interface` fixes its stream address;
-- periodically while the server has joined peers, starting when it gains the first;
-- soon after a client reaches the server by name while its Tailscale addresses are
-  not bound, so a mapping made outside Mimux takes effect once a client asks.
-
-The server spaces reads requested by replication or a client a short time apart. A request that names a host the loopback listener does not know also
-has [the loopback host check](../crates/mimux-server/src/connections/loopback_hosts.rs)
-read the mapping, which updates only the Tailscale name. The server keeps the previous name, origin, and stream addresses if the report
-is conflicting or unavailable. Use `mimux-server --webtransport-interface <ip>`
-to bind the stream listener to a fixed address.
-
-## Equivalent manual Serve commands
-
-For the default Mimux port, the supported CLI flow is equivalent to:
-
-```sh
-tailscale serve status --json
 tailscale serve --bg --https=443 --set-path=/ http://127.0.0.1:7681
 tailscale serve --https=443 --set-path=/ off
 ```
 
-The explicit `--set-path=/` on disable is the ownership boundary. Do not use `tailscale serve reset`; it removes unrelated node-level Serve configuration.
+`tailscale serve status` shows what is published. Mimux doesn't install Tailscale, sign in, or change your network's access rules, DNS or certificates.
 
-Inspect Tailscale state directly when a prerequisite fails:
-
-```sh
-tailscale version
-tailscale status
-tailscale serve status
-```
-
-Mimux does not change Tailscale installation, login, auth keys, tailnet ACLs, grants, DNS settings, certificates, or operator permissions. Tailscale management does not enable a public endpoint.
+[Android app updates](android.md#updating-over-tailscale) are also served at this address, without pairing.

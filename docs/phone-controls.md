@@ -6,7 +6,7 @@ Review a commit, run Git commands without leaving an agent session, then return 
 
 [Pair your phone](connections.md). On the computer, have Bash, Git 2.28 or later, Claude Code and [gtl](git/installation-and-update.md) available. Run `mimux settings get` and check that the running terminal backend is **herdr-core**. It provides the companion terminals that let you switch away from Claude Code and back.
 
-If you need to [switch to herdr-core](platform-installation.md#switching-lifecycles), install `hc` first. This setting applies to the computer. Restarting Mimux Server on another backend hides sessions from the previous one until you switch back.
+If it isn't, install `hc` and [switch to herdr-core](platform-installation.md#change-what-runs-your-terminals). Sessions from the previous backend stay hidden until you switch back.
 
 ## Prepare a practice project
 
@@ -32,13 +32,13 @@ If you need to [switch to herdr-core](platform-installation.md#switching-lifecyc
    )
    ```
 
-2. On the phone, use **Home → Add project** and choose the printed `Atlas` directory. Keep the sibling `atlas.git` directory in place as its remote.
+2. On the phone, choose **Home → Add project → New project…**, enter the printed `Atlas` path and tap **Create project**. Keep the `atlas.git` folder beside it, since it is the remote.
 
 ## Set up the controls
 
 Fresh installations set up with herdr-core start with **Mobile**. To use it for Atlas on an existing installation, open Atlas, tap the gear at the end of the tab row, choose **Project settings → Terminal layout → Mobile** and save the project.
 
-With the keyboard hidden, look for the branch icon on the left, the violet notebook on the right and the green check at bottom right. Show the keyboard to see the arrow keys at bottom left and Tab above the keyboard.
+With the keyboard hidden, look for the branch icon on the left, the purple notebook on the right and the green check at bottom right. Show the keyboard to see the arrow keys at bottom left and Tab above the keyboard.
 
 ### Optional push button
 

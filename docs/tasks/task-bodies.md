@@ -41,10 +41,10 @@ pwf task edit PWF-0001 --body "$body"
 
 `--body` preserves every byte in the supplied UTF-8 argument, including leading and trailing whitespace and line endings.
 It does not parse shorthand, infer a title from a heading, or apply a task-body preset.
-PWF manages the task's frontmatter separately; a YAML block inside the supplied body stays body text.
+pwf manages the task's frontmatter separately; a YAML block inside the supplied body stays body text.
 
 To supply a file through the shell, use `--body "$(cat draft.md)"`.
-Shell command substitution removes trailing newlines before PWF receives the argument.
+Shell command substitution removes trailing newlines before pwf receives the argument.
 To create a task and preserve the whole file, use `pwf task add from-file draft.md --project PWF`. The filename without its extension becomes the title.
 
 ## Shorthand edits

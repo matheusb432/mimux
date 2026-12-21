@@ -1,11 +1,8 @@
 # Installation and updates
 
-`gtl` and its alias `git-tools` come with the [Mimux core archive](../platform-installation.md#installing). mimux-server hosts gtl's
-server role as its git module, so gtl works while Mimux's server runs.
-See [syncing Git checkouts](../connections.md#syncing-git-checkouts) for background Git operations and [build delivery](../cli-api.md#delivering-builds-to-the-other-boxes) for what `just update` sends to configured hosts.
+`gtl`, also installed as `git-tools`, comes with [Mimux](../platform-installation.md#installing) and works while Mimux is running. Start it with `mimux up`.
 
 The optional Linux desktop archive includes mimux-gui, whose [git window](../gui/git.md) shows diffs and the projects dashboard.
-The public git-tools releases still package the standalone CLI, server and viewer for Ubuntu, Windows and macOS.
 
 ```bash
 gtl --help
@@ -17,10 +14,7 @@ gtl server status
 
 ## Data and config
 
-Mimux modules share the same project list. The git module stores gtl's project settings and diff history in its own tables in `mimux.db`.
-gtl's own data directory, usually `~/.local/share/git-tools`, keeps the socket the CLI and
-terminal UI reach the server through and generated diff artifacts. The default project scope is
-the active Mimux profile's projects.
+gtl uses the projects you added to Mimux, and by default works on those in the active profile. Its project settings and diff history are in Mimux's database. Generated diffs go to its own data directory, usually `~/.local/share/git-tools`.
 
 User settings live in `~/.config/git-tools/config.toml`, or under `XDG_CONFIG_HOME` when set.
 You can edit settings through the git window, the terminal UI, or by hand; see
@@ -30,7 +24,7 @@ You can edit settings through the git window, the terminal UI, or by hand; see
 | -- | -- |
 | `GIT_TOOLS_CONFIG` | user settings file |
 | `GIT_TOOLS_DATA_DIR` | absolute data directory shared by the CLI and Mimux's server |
-| `MIMUX_PORT` | port of the Mimux server instance the CLI reaches without `--port`, as [connections](../connections.md) describes |
-| `MIMUX_RUNTIME_DIR` | absolute runtime namespace, holding each Mimux server instance's socket, shared by the CLI and Mimux's server |
+| `MIMUX_PORT` | [port of the Mimux server](../platform-installation.md#change-the-port) to use when you don't pass `--port` |
+| `MIMUX_RUNTIME_DIR` | absolute path of the folder for Mimux's sockets, shared by the CLI and Mimux's server |
 
 See [data export and import](data.md) for moving data between machines.

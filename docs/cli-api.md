@@ -20,11 +20,32 @@ Settings acknowledgements return the updated setting by name.
 Project add retains its `id` and `status` acknowledgement; pause, resume, manage, and unmanage report each selected project's outcome.
 The existing versioned connection reports retain their schemas.
 Diagnostics go to stderr and failed mutations leave stdout empty.
-[Exit codes](../crates/mimux-cli/src/output.rs) and [structured RPC classification](../crates/mimux-cli/src/rpc.rs), over the [shared error kinds](../crates/mimux-client/src/lib.rs), own failure categories.
+[Structured RPC classification](../crates/mimux-cli/src/rpc.rs), over the [shared error kinds](../crates/mimux-client/src/lib.rs), maps failures to [exit codes](#exit-codes).
 
 Use `mimux <resource> <action> --help` for arguments and examples.
 Terminal resources live under `mimux terminal`: `action`, `layout`, `keybar`, `menu`, and `controls`.
 All resource API commands support the global `--port` option.
+
+## Exit codes
+
+| Code | Meaning |
+| -- | -- |
+| 0 | Healthy, enabled, or successful action |
+| 1 | Unexpected failure |
+| 2 | Invalid command or port configuration |
+| 3 | Mimux stopped or Tailscale access off |
+| 4 | Unhealthy server or conflicting Tailscale Serve entry |
+| 5 | Required program, Tailscale state, or permission unavailable |
+| 6 | Named project, profile, or terminal layout not found |
+| 7 | A `mimux doctor` check failed |
+
+## Status reports
+
+`mimux status`, `mimux tailscale status`, `mimux tailscale enable` and `mimux tailscale disable` accept `--json`. Each report has `"schema_version": 1` and a `state`. Inactive and conflicting states still print a report to stdout. Enable and disable print the same report as `mimux tailscale status --json` for the state they leave behind.
+
+A Tailscale report whose state is `unavailable` has a `reason` for people and a stable `code` for scripts: `not_installed`, `not_connected`, `node_missing`, `dns_unavailable`, `https_unavailable`, `version_unsupported`, `command_failed` or `command_timed_out`. An `enabled` report lists the computer's own Tailscale `addresses`.
+
+`mimux status` is healthy when one `mimux-server` process owns every loopback listener on the port. It reads local process and socket state and calls no server endpoint.
 
 ## Projects: eight database mutations
 
@@ -71,8 +92,8 @@ The [update operation](../crates/mimux-application/src/projects/update_project.r
 
 ### Delivering builds to the other boxes
 
-`project deliver [--artifact PATH]... [--force] [--build-there] [--dry-run] [-- COMMAND...]` delivers the current checkout's commit and local build to the corresponding checkout on each host in `remote.hosts`. See [Connections](connections.md) for `remote.hosts` and `remote.name`.
-Running the command requests delivery even when [background checkout sync](connections.md#syncing-git-checkouts) is off. Projects such as Mimux invoke it from `just update` after installing locally. Use `just install` for a local Mimux install.
+`project deliver [--artifact PATH]... [--force] [--build-there] [--dry-run] [-- COMMAND...]` delivers the current checkout's commit and local build to the corresponding checkout on each host in `remote.hosts`. See [open terminals on other computers](several-computers.md#open-terminals-on-other-computers) for `remote.hosts` and `remote.name`.
+Running the command requests delivery even when [background checkout sync](git/syncing-checkouts.md) is off. Projects such as Mimux invoke it from `just update` after installing locally. Use `just install` for a local Mimux install.
 New projects allow delivery by default.
 The command checks `build_delivery` for the managed project containing the current directory. In a sibling worktree named `<checkout>.<name>`, it checks the project containing the corresponding directory in the main checkout. If delivery is `off`, it reports that and exits 0 without contacting a remote host.
 It reads the setting from the running server, so it fails while the server is unreachable.
@@ -213,7 +234,7 @@ Placement changes must leave each menu and keybar valid; removing its only entry
 | `SetTerminalShellLifecycle` | `settings shell-lifecycle VALUE` | Persists the lifecycle for the next server start. |
 | `SetFileIconTheme` | `settings file-icon-theme VALUE` | Persists the file-icon catalog selection. |
 | `SetTerminalTabTitleMode` | `settings terminal-tab-title VALUE` | Persists what every client's terminal tabs show. |
-| `SetKeepAwake` | `settings keep-awake VALUE` or `settings keep-awake-on-battery VALUE` | Changes the [Linux sleep policy](connections.md#keeping-a-linux-computer-awake) for one power source. |
+| `SetKeepAwake` | `settings keep-awake VALUE` or `settings keep-awake-on-battery VALUE` | Changes the [Linux sleep policy](waking-computers.md#keep-a-linux-computer-awake) for one power source. |
 | `EnableAutostart` | `settings autostart enable` | Enables native login startup and persists the preference. |
 | `DisableAutostart` | `settings autostart disable` | Disables native login startup and persists the preference. |
 
@@ -269,7 +290,7 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | `CreateProjectTerminalSessions` | Creates session processes or logical sessions through the selected terminal lifecycle; no database write. A machine without the project's directory refuses with `PROJECT_CHECKOUT_MISSING`, naming itself, which the CLI exits as not found. | `project sessions ID SESSION...` |
 | `StartScratchTerminalSession` | Starts a session outside every project, on this machine or a configured host, in a directory the request names there or else the home directory there, through the selected multiplexer; no database write. A host whose Mimux predates `--dir` refuses a directory rather than starting in its home directory. | `terminal scratch BASE [--dir DIRECTORY] [--host HOST]`; with `-- COMMAND...`, it starts the session through `RunTerminalCommand` and types the command once the shell answers |
 | `DeleteTerminalSession` | Terminates the session process and clears in-memory recent-file state; no database write. | `terminal delete SESSION [--host HOST]` |
-| `WakeRemoteHost` | Sends a configured host's Wake-on-LAN packet on this machine's network when it is the host's home network, as [Waking a host](connections.md#waking-a-host) describes; no database write. | `wake HOST [--wait]` |
+| `WakeRemoteHost` | Sends a configured host's Wake-on-LAN packet on this machine's network when it is the host's home network, as [Wake a computer](waking-computers.md#wake-a-computer) describes; no database write. | `wake HOST [--wait]` |
 | `UploadFile` | Creates a filesystem file without overwriting. | `file upload SOURCE --to DIRECTORY [--name NAME]` |
 | `UploadProjectFile` | Writes to the project upload destination on this machine or a configured host, creates it if needed, handles collisions, and maintains `.mimux/.gitignore`. | `project upload ID SOURCE [--to DIRECTORY] [--name NAME]` |
 | `EnableTailscaleAccess`, `DisableTailscaleAccess` | Changes the external Tailscale Serve mapping; no Mimux database write. | `tailscale enable/disable` |

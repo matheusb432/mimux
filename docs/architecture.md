@@ -27,7 +27,7 @@ flowchart TD
     W <--> F[Task files]
 ```
 
-The diagram follows a local project with persistent sessions. See [terminal clients](terminal-client-architecture.md) for the native desktop path and [the security model](security-model.md) for access from other devices.
+The diagram follows a local project with persistent sessions. See [terminal clients](agents/terminal-client-architecture.md) for the native desktop path and [the security model](security-model.md) for access from other devices.
 
 ## Follow a second opinion
 

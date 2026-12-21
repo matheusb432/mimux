@@ -1,8 +1,8 @@
-# Platform installation and lifecycle
+# Install and set up Mimux
+
+To install a release on Linux or Windows 11, follow [install Mimux from a release](release-installation.md). This page covers what each part needs, building from source, and the settings you may want to change afterwards.
 
 ## Installing
-
-For Linux (x86-64 or ARM64) and Windows 11 (x86-64), see [installing, upgrading and removing a release](release-installation.md). You can also [build from source](#building-from-source), including on macOS.
 
 | Component | Source recipe | Release archive | What you need to run it |
 | -- | -- | -- | -- |
@@ -12,57 +12,75 @@ For Linux (x86-64 or ARM64) and Windows 11 (x86-64), see [installing, upgrading 
 | [Native terminal](gui.md) (`mimux-gui`) | `just install gui` on Linux | Linux desktop archive | GTK 4.14 or newer, libadwaita 1.5 or newer, the SVG image loader (`librsvg2-common` on Ubuntu), and a [local server with a profile](gui/launch.md#finish-setup) running tmux or herdr-core |
 | [Mimux Shell](gui/quake.md#mimux-shell) | `just install gnome-shell` on Linux | Linux desktop archive | mimux-gui and GNOME Shell 46, 50 or 51 |
 | [Mimo](pet.md) (`mimux-pet`) | `just install pet` on Linux | Linux desktop archive | X11 or XWayland |
-| [Android wake relay](android.md) | `just android build` | Source only, no public APK | Android 8.1 or 9 on home Wi-Fi with Tailscale. The app installs on newer versions, but [Android 10 and later block the network check needed to wake computers](android.md#waking). |
+| [Android wake relay](android.md) | `just android build` | Source only | Android 8.1 or 9 on home Wi-Fi with Tailscale. The app installs on newer versions, but [Android 10 and later block the network check needed to wake computers](android.md#waking). |
 
 ### Building from source
 
-Follow [Building from a checkout](../CONTRIBUTING.md) first. To serve the browser client, start with `just install cli` and continue to [Setup](#setup). The phone runs the terminal in a browser, without the Android app.
+Follow [Building from a checkout](../CONTRIBUTING.md) first, then run `just install cli` and continue to [Setup](#setup).
 
-On Linux, `just install` installs the host components above, skipping Mimux Shell when GNOME Shell is absent. Name components to select a subset, for example `just install cli gui`. On Windows and macOS the recipe installs the CLI and server. Add `--prefix DIR` to put the executables in `DIR/bin`. Run `just --list` for the default locations.
+On Linux, `just install` installs every part above except the Android app, and skips Mimux Shell when GNOME Shell is absent. Name parts to install a selection, for example `just install cli gui`. On Windows and macOS it installs the CLI and server. `--prefix DIR` puts the programs in `DIR/bin`, and `just --list` shows the default locations.
 
-The Linux GUI build fetches the Ghostty terminal engine and uses Zig and the GTK and libadwaita development headers. See [build dependencies](../mise.toml). The separate Android build needs the [Android SDK, NDK and cargo-ndk](agents/android.md#what-builds-where) and a [signing key](agents/android.md#release-key).
+The Linux GUI build downloads the Ghostty terminal engine and needs Zig and the GTK and libadwaita development headers. See the [build dependencies](../mise.toml). The Android app needs the [Android SDK, NDK and cargo-ndk](agents/android.md#what-builds-where) and a [signing key](agents/android.md#release-key).
 
-[Uninstalling](#uninstalling) says what `mimux uninstall` removes and what it leaves.
-
-Run an installed command with `--version` to see its workspace version and, when recorded at build time, the Git commit in parentheses.
-Both `gtl` and `git-tools` report the name `git-tools`.
-Setup and [doctor](#checking-the-setup) compare exact release numbers, so a different commit or a build without a recorded commit can still match.
+Run an installed command with `--version` to see its version and, when recorded, its Git commit. `gtl` and `git-tools` are the same program and both report `git-tools`.
 
 ## Phone and desktop prerequisites
 
-- **Phone terminals** need an HTTPS page, a browser with WebTransport and a direct UDP connection to the server for [terminal streams](connections.md#webtransport-streams). For [Tailscale Serve](tailscale-access.md), join the phone and computer to the same Tailscale network and enable MagicDNS (device names) and HTTPS certificates. For one computer on a trusted private network, [your own HTTPS address with Caddy](connections.md#your-own-https-address) also works. Workspace discovery and the home phone wake relay still use Tailscale.
-- **Persistent terminals** need a Unix host and either `tmux` or `hc` on the service's `PATH`. Mimux has been tested with herdr-core **0.1.21** on Linux. The upstream [x86_64](https://releases.herdr.dev/core/0.1.21/herdr-core-linux-x86_64.tar.gz) and [ARM64](https://releases.herdr.dev/core/0.1.21/herdr-core-linux-aarch64.tar.gz) archives contain `herdr-core`. Make that executable available as `hc`.
-- **Themes** from Ghostty's collection are optional. Put `ghostty` on `PATH` or set `GHOSTTY_RESOURCES_DIR` to its resources directory. Without those resources, mimux-gui looks up themes by name in `$XDG_CONFIG_HOME/ghostty/themes` (normally `~/.config/ghostty/themes`). You can also [specify a theme file by path](gui/configuration.md).
-- **Keyboard shortcuts** can [open the quake terminal and toggle Ask](gui/quake.md#keybindings-on-other-desktops) on desktops without Mimux Shell. The experimental [Ask window](gui/ask.md) needs Claude Code (`claude` by default).
-- **Links** open in the [desktop's default application](gui/input.md#paths-in-the-terminal) through a system opener such as `xdg-open` or `gio open`. Set `open_link` under `[gui]` to use a different command.
+- **Phone terminals** need an HTTPS address and a browser with WebTransport, the web feature that streams them. Use [Tailscale](tailscale-access.md) or, for one computer on a private network you trust, [your own HTTPS address](connections.md#your-own-https-address).
+- **Sessions that survive a restart** need Linux or macOS with `tmux` or herdr-core, another session manager whose command is `hc`. Mimux has been tested with herdr-core **0.1.21** on Linux. Its [x86_64](https://releases.herdr.dev/core/0.1.21/herdr-core-linux-x86_64.tar.gz) and [ARM64](https://releases.herdr.dev/core/0.1.21/herdr-core-linux-aarch64.tar.gz) archives contain `herdr-core`. Put that program on your `PATH` as `hc`.
+- **Themes** from Ghostty's collection are optional in the Linux terminal. Put `ghostty` on `PATH`, set `GHOSTTY_RESOURCES_DIR` to its resources folder, or copy themes to `~/.config/ghostty/themes`. You can also [name a theme file by its path](gui/configuration.md).
+- **Keyboard shortcuts** can [open the quake terminal and toggle Ask](gui/quake.md#keybindings-on-other-desktops) on desktops without Mimux Shell. The experimental [Ask window](gui/ask.md) needs Claude Code.
+- **Links** open in the [desktop's default application](gui/input.md#paths-in-the-terminal). Set `open_link` under `[gui]` to use another command.
 
 ## Setup
 
-Mimux installs matching `mimux` and `mimux-server` executables. `mimux setup` locates the server beside the CLI, validates its version, saves the selected port, names this machine, and registers a stopped current-user service. The first server start creates and migrates the database before binding its loopback listener.
+The release installer runs `mimux setup` for you. After a source build, run it in a terminal from the folder you want to work in. On Linux and macOS it asks what should run your terminals.
 
-Setup prints this machine's `remote.name`. Use `--name NAME` to set it explicitly. Otherwise setup keeps the configured name or, if none is set, derives it from the hostname, such as `desk` for `Desk.example.com`. If `remote.hosts` lists other machines and `remote.name` is missing, setup asks for `--name`. See [Sessions on other hosts](connections.md#sessions-on-other-hosts) for how the name must match the SSH alias. `mimux connect` names the machine the same way before it starts a stopped service.
+- **herdr-core** is offered first when `hc` is installed. In one tab you can open a scratch shell, Git or tasks and return to the running program. New installations start with the [Mobile controls](phone-controls.md#set-up-the-controls) on the phone.
+- **tmux** is offered when it is installed. Mimux uses your normal tmux server, so your existing sessions appear in Mimux and Mimux's appear in `tmux ls`. Setup also offers [two optional shortcuts](#tmux-bindings).
+- **shell** runs plain shells that end when Mimux stops.
 
-The [commented configuration example](../config/mimux/config.example.toml) shows a single computer and optional server, phone and desktop settings. Merge the settings you want into [your configuration file](#platform-ownership).
+It then offers to add the current folder as your first project. Start Mimux with `mimux up`, or with `mimux connect` to open it in your browser as well. Windows uses plain shells and asks nothing. `mimux setup --non-interactive` and a first `mimux connect` without setup also skip the questions. They choose tmux when it is installed, and plain shells otherwise.
 
-Setup leaves autostart disabled. Enable or disable it explicitly with `mimux autostart enable` and `mimux autostart disable`, or use Settings > System after the server has started. These actions change the native login-start definition and the matching `system_settings` row. They do not start or stop the current server process.
+Running setup again keeps your terminal choice, profiles and projects.
 
-On a new Linux or macOS installation, run `mimux setup` in a terminal from the folder you want to work in. It asks what should run your terminals.
+Setup names the computer after its hostname. To choose another name, run `mimux setup --name desk` and then `mimux up`. To reach this computer from your others, use [its SSH alias as the name](several-computers.md#open-terminals-on-other-computers).
 
-- Press Enter for **herdr-core** when `hc` is available. You can open a scratch shell, Git or tasks in the same tab and return to the running program. New installations using herdr-core start with the [Mobile controls](phone-controls.md#set-up-the-controls).
-- Choose **tmux** to share your normal tmux server. Your existing sessions appear in Mimux and Mimux sessions appear in `tmux ls`. Setup offers [two optional shortcuts](#tmux-bindings). This is the default when tmux is available and `hc` is missing.
-- Choose **shell** for plain shells that end with the server. This is the default when neither multiplexer is available. See [Switching lifecycles](#switching-lifecycles) to change it later.
+The [commented configuration example](../config/mimux/config.example.toml) shows the optional settings. Copy the ones you want into [your configuration file](#files-and-logs).
 
-Setup then offers to add the current folder as your first project. Type `yes` to include it or press Enter to skip it. Run `mimux up` to start the service. On that first start, Mimux saves the terminal choice and creates and activates the `Default` profile with the project if you accepted it.
+## Start at login
 
-`mimux setup --non-interactive`, setup with redirected input or output, and setup through `mimux connect` skip the questions. For a fresh install they choose tmux when available and plain shells otherwise, and leave the profile empty. Windows uses plain shells without prompting. With an existing database, setup preserves your terminal choice, profiles and projects.
+Mimux starts when you run `mimux up`. To start it when you log in, run `mimux autostart enable` or turn it on in **Settings → System**. `mimux autostart disable` turns it off again.
 
-## Switching lifecycles
+### Keep Mimux running after you log out
 
-`mimux settings shell-lifecycle VALUE` saves `shell`, `tmux`, or `herdr-core` for the next server start; `mimux down` and `mimux up` restart the server on it, and `mimux settings get` reports the saved and the running lifecycle. Going back is the same command with the earlier value and another restart.
+On Linux, Mimux and the sessions it starts belong to your user's systemd services. By default, systemd stops those a few seconds after your last login session ends. On a computer you only reach over SSH, that means Mimux stops when you disconnect. To keep it running, run this once:
 
-tmux sessions and herdr-core terminals outlive the server, so a switch leaves the other lifecycle's sessions running, hidden from Mimux until it switches back. Mimux lists, attaches, and answers only sessions under the active lifecycle. Opening a tab for a session that exists only under another lifecycle starts a session of the same name in its project directory. Agents in the other lifecycle do not appear in the Agents panel or trigger activity markers or push notifications.
+```sh
+loginctl enable-linger
+```
 
-To move running work from a tmux session to herdr-core, either run `tmux attach -t NAME` in the herdr-core tab and end the tmux session with `tmux kill-session -t NAME` once its programs finish, or quit its Claude Code or Codex agent and resume the thread in the herdr-core session through the Agents panel's Resume… or the command `mimux agents threads` prints. The same steps with `hc attach NAME` and `hc kill NAME` move work the other way.
+With start at login enabled too, Mimux then starts when the computer boots.
+
+## Change the port
+
+Mimux uses port 7681 for its page and for terminal connections. To change it, set `port` under `[server]` in [the configuration file](#files-and-logs) and run `mimux setup` and `mimux up`. Your data stays where it is. If Tailscale access is on, run `mimux tailscale disable` before the change and `mimux tailscale enable` after it.
+
+Commands look for the port in this order: `--port`, the `MIMUX_PORT` environment variable, `server.port` in the configuration file, then 7681. `mimux`, `pwf` and `gtl` all follow it. Each port is a separate Mimux server, so `--port` also chooses which one a command talks to. Mimux does not read `.env` files.
+
+## Change what runs your terminals
+
+```sh
+mimux settings shell-lifecycle tmux
+mimux down
+mimux up
+```
+
+Use `tmux`, `herdr-core` or `shell`. `mimux settings get` shows the saved choice and the one in use. To go back, run the same commands with the earlier value.
+
+Sessions of the previous program keep running but disappear from Mimux until you switch back, along with their agents and notifications. Opening a tab for one of them starts a new session with the same name.
+
+To move running work from tmux to herdr-core, run `tmux attach -t NAME` in the herdr-core tab, and `tmux kill-session -t NAME` once its programs finish. You can also quit Claude Code or Codex there and resume the conversation with **Resume…** in the Agents panel. In the other direction, use `hc attach NAME` and `hc kill NAME`.
 
 ## tmux bindings
 
@@ -73,7 +91,7 @@ The installer adds a `source-file` line for `mimux-keys.conf` to your tmux confi
 For mouse shortcuts and a scratch indicator as well, `mimux tmux config` prints a complete configuration you can inspect and load manually. It sets the following bindings and options.
 
 - Ctrl+click opens the link or path under the pointer on this machine through `mimux tmux open-link`, as mimux-gui's [link opener](gui/input.md#paths-in-the-terminal) opens one, and Ctrl+Shift+click swaps the clicked pane with the active one; the file turns on tmux's mouse support, which both need.
-- Ctrl+Q quits the Claude Code or Codex agent in the foreground of the pane, as on [herdr-core tabs](agents/terminal/tabs.md), and reaches any other program unchanged.
+- Ctrl+Q quits the Claude Code or Codex agent in the foreground of the pane, and reaches any other program unchanged.
 - Alt+w shows the session's scratch, the session `scratch-<session>`, in a popup over the window, started in the pane's folder, and Alt+w in the popup hides it while the scratch keeps running.
 - The status line marks a scratch session with a pencil and `scratch`; the file sets `status-left` for it, and a `status-left` of your own, set after the file is sourced, keeps the mark with `#{E:@mimux-scratch-mark}`.
 
@@ -92,36 +110,85 @@ source-file ~/.config/tmux/mimux.conf
 
 The Ctrl+click binding runs the `mimux` that printed the file by its path, so print the file again after moving Mimux.
 
-## Platform ownership
+## Files and logs
 
-| Host | Native registration | Configuration | Database | Server log | Lifecycle diagnostics |
+| System | Service | Configuration | Database | Server log | If it fails to start |
 | -- | -- | -- | -- | -- | -- |
 | Linux | systemd user unit `$XDG_CONFIG_HOME/systemd/user/mimux.service`, normally in `~/.config/systemd/user` | `$XDG_CONFIG_HOME/mimux/config.toml`, normally `~/.config/mimux/config.toml` | `$XDG_DATA_HOME/mimux/mimux.db`, normally `~/.local/share/mimux/mimux.db` | `$XDG_STATE_HOME/mimux/logs/mimux-server.jsonl`, normally `~/.local/state/mimux/logs/mimux-server.jsonl` | `systemctl --user status mimux` and `journalctl --user -u mimux` |
 | macOS | LaunchAgent `~/Library/LaunchAgents/com.mimux.server.plist` | `~/Library/Application Support/mimux/config.toml` | `~/Library/Application Support/mimux/mimux.db` | `~/Library/Application Support/mimux/logs/mimux-server.jsonl` | `launchctl print gui/$(id -u)/com.mimux.server`; stdout and stderr are under `~/Library/Logs/Mimux/` |
 | Windows 11 | current-user Task Scheduler task named `Mimux Server` | `%APPDATA%\mimux\config.toml` | `%LOCALAPPDATA%\mimux\mimux.db` | `%LOCALAPPDATA%\mimux\logs\mimux-server.jsonl` | Task Scheduler's task state and Operational history |
 
-The Windows task uses the already logged-in user's interactive token and the least-privilege run level. Setup and routine lifecycle commands do not require elevation. The task runs `mimux-server.exe` directly at normal priority. The server releases the console window that Task Scheduler opens for it, so it may flash briefly at startup. Task Scheduler history records lifecycle failures, while running `mimux-server.exe --port 7681` in a terminal after `mimux down` keeps that terminal's console and exposes application stdout and stderr for troubleshooting.
+On Windows, the task runs as you, without administrator rights. A console window may flash when it starts. To see the server's output directly, run `mimux down` and then `mimux-server.exe --port 7681` in a terminal.
 
 ## Platform differences
 
-Direct shells start the user's login shell on Linux and macOS and `%ComSpec%`, normally `cmd.exe`, on Windows. Terminal activity notices and attention push notifications come from tmux or herdr-core, so Windows and direct-shell installations have neither.
+| | Linux | macOS | Windows 11 |
+| --- | --- | --- | --- |
+| Sessions that survive a restart | Yes | Yes | No |
+| Agent activity and notifications | With tmux or herdr-core | With tmux or herdr-core | No |
+| [Keep the computer awake](waking-computers.md#keep-a-linux-computer-awake) and [wake others](waking-computers.md#wake-a-computer) | Yes | No | No |
 
-Linux is the only server platform that can [send Wake-on-LAN packets](connections.md#waking-a-host) on the home network, [hold off sleep](connections.md#keeping-a-linux-computer-awake) during terminal or agent activity, and check `/proc` to see which reported agents are still running. The Android app can send wake packets independently.
+The phone connects to terminals over UDP, which your firewall may block.
 
-launchd starts the LaunchAgent with only the system directories on `PATH`. The plist therefore sets `PATH` to `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, the system directories, and `/Applications/Tailscale.app/Contents/MacOS`, and sets `LC_CTYPE=UTF-8`. The server finds `tailscale`, `tmux`, and `hc` only in those directories. Run from a shell whose `PATH` has no `tailscale`, `mimux` runs the Tailscale app's command in that last directory instead. Direct shells are login shells and load the user's own profile.
+- **Windows** blocks it until you add a rule. Run the one that `mimux doctor` prints, in an administrator PowerShell. For a release install it looks like this:
 
-The server runs `tmux` from the service's `PATH` unless [`MIMUX_TMUX_BINARY`](../crates/mimux-server/src/mux.rs) names another executable. Set it in the service's environment, such as a systemd `environment.d` file, when `PATH` reaches tmux through a wrapper like a version-manager shim. Activity scans run tmux continuously, so each wrapper start adds CPU load and delays scans and attachments.
+  ```powershell
+  New-NetFirewallRule -DisplayName "Mimux terminals" -Direction Inbound -Program "$env:LOCALAPPDATA\Programs\mimux\mimux-server.exe" -Protocol UDP -LocalPort 7681 -Action Allow -Profile Private
+  ```
 
-Browsers reach terminals through [WebTransport on UDP](connections.md#webtransport-streams) at the server port. Tailscale Serve forwards only the HTTPS traffic, so a phone on the tailnet still needs inbound UDP to reach the host:
+- **macOS**, with its firewall on, asks whether to allow `mimux-server`, and asks again after each rebuild.
+- **Linux** with ufw may need a rule, as [connection troubleshooting](connection-troubleshooting.md#the-app-opens-but-terminals-stay-empty) shows.
 
-- Windows Defender Firewall blocks it until an administrator allows `mimux-server.exe`, as [`mimux doctor`](#checking-the-setup) prints for this install's path, port, and network profiles, for example with `New-NetFirewallRule -DisplayName "Mimux terminals" -Direction Inbound -Program "$env:USERPROFILE\.cargo\bin\mimux-server.exe" -Protocol UDP -LocalPort 7681 -Action Allow -Profile Private`. Adjust the program path for another install root and the port for another configured port.
-- The macOS Application Firewall, when enabled, asks again after each `cargo install` because the rebuilt executable has a new signature.
+On macOS, Mimux finds `tailscale`, `tmux` and `hc` in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, the system folders and the Tailscale app. It doesn't look elsewhere on your shell's `PATH`.
+
+If `tmux` on your `PATH` is a wrapper, such as a version manager's shim, set [`MIMUX_TMUX_BINARY`](../crates/mimux-server/src/mux.rs) to the real program in the service's environment, for example with a systemd `environment.d` file. Mimux runs tmux continuously, so a wrapper adds CPU load and slows attaching.
+
+## Checking the setup
+
+`mimux doctor` checks this computer and marks each item PASS, WARN, FAIL or SKIP, with a fix for each problem. It looks at:
+
+- the installed programs and whether their versions match, including `pwf` and `gtl`
+- the configuration file and the computer's name
+- tmux or herdr-core, whichever you chose
+- the service, and whether Mimux is running
+- the UDP port for terminals, and the firewall
+- Tailscale's MagicDNS and HTTPS certificates
+- the Claude Code and Codex hooks and MCP servers
+
+It exits with a [failure code](cli-api.md#exit-codes) only when a check fails. `--json` prints the report for scripts.
+
+## Uninstalling
+
+```sh
+mimux uninstall --dry-run
+mimux uninstall
+```
+
+The first command shows what the second would change. Uninstalling:
+
+1. stops Mimux and removes its service. If this fails, it changes nothing else and prints the commands for the other steps.
+2. removes Mimux's Tailscale address and leaves your other Tailscale Serve settings alone.
+3. removes the hooks and MCP servers that `mimux agents install` added. Use `--claude-home` or `--codex-home` if you keep those settings elsewhere.
+
+It keeps your data and prints where the programs are so you can delete them.
+
+To delete the data too, add `--purge`. It lists what it found and asks before deleting. Outside a terminal it needs `--yes`. It deletes:
+
+- Mimux's configuration, database, backups and logs in the folders listed under [Files and logs](#files-and-logs). The database also holds pwf's project settings and task history and gtl's review comments. Your task files stay.
+- [Resource monitor](cli-api.md#resource-monitors) recordings, unfinished uploads and the Linux terminal's cache.
+
+Purge keeps the data while a server still listens on Mimux's port. If a folder is a symbolic link, it removes the link and keeps what it points to.
+
+Some files stay either way:
+
+- a configuration file you named with `MIMUX_CONFIG`, and gtl's `git-tools` data folder
+- the tmux file from `mimux tmux config` and the line that loads it
+- a Windows firewall rule, which `Remove-NetFirewallRule -DisplayName "Mimux terminals"` removes
+- on Linux, launcher entries named `io.github.mimux.Gui*.desktop` in `~/.local/share/applications` and their icons in `~/.local/share/icons/hicolor/scalable/apps`, Mimux Shell in `~/.local/share/gnome-shell/extensions/mimux-shell@mimux.github.io`, and Mimo's settings in `~/.local/state/mimux-pet`
 
 ## Session slice on Linux
 
-On Linux, [the server](../crates/mimux-infra/src/multiplexer/server_start.rs) starts the tmux server, and runs each `hc` command that can start herdr-core's core, through `systemd-run --user --scope --slice=mimux.slice`, so a multiplexer server outlives the Mimux service, keeps running when the kernel kills one of its processes, and is excluded from selection by systemd-oomd.
-Without a `mimux.slice` unit, systemd creates the slice with default settings.
-A unit of that name in `~/.config/systemd/user` sets limits for every session and the builds it runs, such as a CPU weight and memory threshold that keep them behind the desktop:
+This is optional. Mimux [starts tmux and herdr-core](../crates/mimux-infra/src/multiplexer/server_start.rs) in a systemd group named `mimux.slice`, so sessions outlive the Mimux service and you can limit them together. For example, this keeps large builds from slowing down your desktop. Save it as `~/.config/systemd/user/mimux.slice`:
 
 ```ini
 [Slice]
@@ -156,97 +223,3 @@ if-shell 'grep -q "/mimux\.slice/" /proc/#{pid}/cgroup' {
 ```
 
 On herdr-core, the server logs a warning when a new terminal's shell runs outside a scope of its own in the slice.
-
-## Checking the setup
-
-`mimux doctor` checks the steps of setting Mimux up on this machine that commonly fail and prints each as PASS, WARN, FAIL, or SKIP, with the fix for each problem. It exits with the [check-failed code](tailscale-access.md#port-and-machine-readable-status) when a check fails; warnings and skipped checks leave it at 0. `--json` prints the versioned report that [the report module](../crates/mimux-cli/src/doctor/report.rs) defines. It checks:
-
-- that `mimux-server` sits beside `mimux` and comes from the same release;
-- the configuration file, read by the server's own readers through `mimux-server doctor`, and the machine name, `remote.name`;
-- the tmux or herdr-core (`hc`) that the saved lifecycle needs;
-- the user service's registration, and whether Mimux runs;
-- the [WebTransport UDP port](connections.md#webtransport-streams): that the server holds it at the addresses Tailscale Serve serves, or, while Mimux is stopped, that no other process holds it;
-- the firewall: whether ufw is on, on Linux; the Application Firewall's rule for `mimux-server`, on macOS; and Windows Defender Firewall's rules for that UDP port on the network profiles of this machine's networks, on Windows, where it suggests marking a network private rather than opening the port on the Public profile, which covers every network Windows does not trust;
-- [Tailscale](tailscale-access.md)'s MagicDNS and HTTPS certificates, skipped when Tailscale is not installed;
-- the Claude Code and Codex hooks and MCP servers that `mimux agents install` registers, skipped for a harness without a home directory;
-- that `pwf` and `gtl` on `PATH` are of the releases mimux-server hosts.
-
-## Uninstalling
-
-`mimux uninstall` removes what Mimux registered outside its own folders, and prints each step. `--dry-run` prints what each step would change and changes nothing, and reports a step that would fail as the command would, with its error and exit code.
-
-1. It stops Mimux and removes the native registration that [Platform ownership](#platform-ownership) names. When this step fails, the command stops there, changes nothing else, and names the commands that remove the Tailscale Serve handler and the hooks on their own. On Linux without a service manager for user services, as without `systemctl` on PATH, no Mimux service can be registered, so this step warns and the command goes on.
-2. It removes Tailscale Serve's root HTTPS handler when that serves Mimux's port, as `mimux tailscale disable` does, and keeps every other handler. When it finds no `tailscale` command, it warns that such a handler may remain.
-3. It removes [the hooks](agents/terminal/agents.md) and [the MCP servers](agents/mcp.md#registration) that `mimux agents install` registers, as `mimux agents uninstall` does. `--claude-home` and `--codex-home` name other homes.
-
-When the second or third step fails, the command reports it, runs the rest, and exits with that failure's code.
-
-`--purge` also deletes Mimux's configuration, data, logs, and caches:
-
-- The `mimux` folders in the paths [Platform ownership](#platform-ownership) gives for the configuration, the database, and the server log, and everything in them. The database holds the records of the git and tasks modules too, such as the git module's review comments and project settings and the tasks module's projects, task groups, and task history, so those go with it and its backups. The server's state folder, such as `$XDG_STATE_HOME/mimux` on Linux, holds the [resource monitors'](cli-api.md#resource-monitors) recordings beside the logs.
-- On macOS, the LaunchAgent's output folder, `~/Library/Logs/Mimux`.
-- On Linux, mimux-gui's cache, the `gui` and `shader-pictures` folders in `$XDG_CACHE_HOME/mimux`, normally `~/.cache/mimux`, and that folder once nothing else is in it. A Mimux source checkout keeps its build caches there too, which purging keeps.
-- The unfinished uploads the server stages as `<session>.part` files in the `uploads` folder beside the data folder, such as `~/.local/share/uploads`. Other programs may use a folder of that name, so purging deletes the folder only when nothing else is in it and either it held such files or Mimux's data folder is beside it, and keeps it when it is a symbolic link.
-
-For a Mimux folder that is a symbolic link, purge removes the link and preserves its target.
-
-Purge lists the paths it found and asks for confirmation. Pass `--yes` to skip the prompt. It is required when running outside a terminal. It keeps the folders while a process still listens on Mimux's port, or, on Linux alone, holds its database open, such as a server started outside the service; on macOS and Windows a server that listens on another port goes unnoticed. While Mimux's port is unknown, as with a configuration that does not parse, it changes nothing and asks for `--port`; `--dry-run` still lists what it would delete.
-
-It keeps the configuration file that `MIMUX_CONFIG` names outside those folders; gtl's `git-tools` data folder, which holds the git module's artifacts and diffs; and the `mimux` and `mimux-server` executables, whose paths it prints for you to delete. What you added yourself stays as well: the file `mimux tmux config` printed and the line that sources it, and a Windows Defender Firewall rule, which `Remove-NetFirewallRule -DisplayName "Mimux terminals"` removes for the example above. On Linux, the other components `just install` adds keep their files: mimux-gui's launcher entries `io.github.mimux.Gui*.desktop` in `~/.local/share/applications` and their icons `io.github.mimux.Mimux*.svg` in `~/.local/share/icons/hicolor/scalable/apps`, Mimux Shell in `~/.local/share/gnome-shell/extensions/mimux-shell@mimux.github.io`, and Mimo's state in `~/.local/state/mimux-pet`.
-
-## Release rehearsal
-
-Use clean test machines with disposable accounts for each target in the [installation table](#installing). [Download two successive releases](release-installation.md#choose-a-release-or-use-local-files) to separate folders. Install from the first, then upgrade from the second.
-
-1. Follow the [README](../README.md#install-on-your-computer) from a sample project directory. On Linux, include `--desktop` and choose tmux. Verify that Mimux Shell installs in a GNOME session and skips installation on another desktop.
-2. Confirm `mimux status` reports a healthy server. On Linux, launch `mimux-gui` on a [private display](agents/verification.md#native-platforms) and open the project terminal.
-3. Pair a phone through Tailscale and run a command in the project's terminal. Confirm the response arrives on the phone and the phone appears in `mimux devices list`.
-4. In the disposable account, create empty `.claude` and `.codex` directories in the home folder. [Install the hooks and MCP servers](README.md#connect-claude-code-or-codex) and verify both registrations with the dry run.
-5. Upgrade. Check `mimux --version`, `mimux-server --version` and `mimux status`. Reopen the project from the same phone and run a command without pairing again. Record the versions, platform, results and any steps that required instructions outside the README.
-
-## Common smoke test
-
-Run this sequence after installing both binaries from the same build:
-
-```text
-mimux setup
-mimux status
-mimux up
-mimux status
-mimux down
-mimux autostart enable
-mimux autostart disable
-```
-
-The first status is stopped, the second is healthy and loopback-only, and the final autostart state is disabled. Start Mimux once before the autostart commands so the server can create and migrate the database.
-
-`just --yes cli smoke <bin-directory>` runs this sequence against installed executables and also checks that the server serves the embedded client; then it runs `mimux uninstall` and checks that `mimux up` fails because no service is registered. It replaces and then removes the current user's Mimux service registration, Tailscale Serve mapping, and agent hooks, so run it only on disposable hosts such as CI runners and test VMs. The [Windows workflow](../.github/workflows/windows.yml) exercises the packaged binaries. The [macOS workflow](../.github/workflows/macos.yml) tests a source build.
-
-## macOS runtime verification
-
-This checklist requires a real macOS login session; cross-compilation cannot prove `launchd` behavior.
-
-1. Run the common smoke test's sequence by hand, since `just cli smoke` uninstalls Mimux at its end, and confirm setup did not leave the server running.
-2. Inspect the plist with `plutil -p ~/Library/LaunchAgents/com.mimux.server.plist`. `RunAtLoad` must be false after setup and after disable.
-3. Run `mimux up`, then `launchctl print gui/$(id -u)/com.mimux.server`; confirm `state = running` and the expected server path and port.
-4. Enable autostart, sign out and back in, and confirm `mimux status` is healthy without an elevated prompt.
-5. Disable autostart, sign out and back in, and confirm the server remains stopped.
-6. Inspect `~/Library/Logs/Mimux/mimux-server.log` and `mimux-server.error.log` for startup diagnostics.
-7. With the Tailscale app installed and no `tailscale` on the shell's `PATH`, run `mimux tailscale enable`, then `mimux uninstall`. Confirm the plist is gone, `launchctl print gui/$(id -u)/com.mimux.server` fails, `mimux up` fails because no service is registered, and `/Applications/Tailscale.app/Contents/MacOS/Tailscale serve status` no longer maps the root to Mimux.
-8. Run `mimux uninstall --purge --yes` and confirm `~/Library/Application Support/mimux` and `~/Library/Logs/Mimux` are gone.
-
-## Windows 11 VM verification
-
-Use a standard, non-elevated PowerShell session.
-
-1. Run the common smoke test's sequence by hand, since `just cli smoke` uninstalls Mimux at its end, and confirm setup did not show a UAC prompt or leave the server running.
-2. Run `Get-ScheduledTask -TaskName 'Mimux Server'` and confirm the task is Ready after setup.
-3. Inspect `(Get-ScheduledTask -TaskName 'Mimux Server').Principal`; `LogonType` must be `InteractiveToken` and `RunLevel` must be `Limited` or `LeastPrivilege`, depending on the PowerShell display version.
-4. Confirm `(Get-ScheduledTask -TaskName 'Mimux Server').Triggers` is empty after setup and disable, and contains one logon trigger after enable.
-5. Run `mimux up`; confirm `mimux status --json` reports `healthy`, the listener is loopback-only, the process is `mimux-server.exe`, and no persistent console window remains open.
-6. Enable autostart, sign out and back in, and confirm the server starts. Disable it, sign out and back in again, and confirm the server stays stopped.
-7. Run `mimux uninstall`; confirm `Get-ScheduledTask -TaskName 'Mimux Server'` finds no task and `mimux up` fails because no service is registered.
-8. Run `mimux uninstall --purge --yes` and confirm `%APPDATA%\mimux` and `%LOCALAPPDATA%\mimux` are gone.
-9. If lifecycle startup fails, inspect Event Viewer under Applications and Services Logs > Microsoft > Windows > TaskScheduler > Operational, then run the server in the foreground for its application diagnostic.
-
-Tailscale remains independent of native lifecycle setup. After installing and authenticating Tailscale for the host, use `mimux tailscale enable`, `mimux tailscale status`, and `mimux tailscale disable` as documented in [Private Mimux access with Tailscale](tailscale-access.md).

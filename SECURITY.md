@@ -9,6 +9,6 @@ Include the affected version (`mimux --version`), operating system, how you conn
 ## Review access
 
 - The [security model](docs/security-model.md) explains what pairing grants, which computers a device can reach and who can use the wake relay.
-- [Pairing and revocation](docs/connections.md#addresses-and-trust) explains which clients can reach your workspace and how to disconnect them.
+- [Pairing and revocation](docs/connections.md) explains which clients can reach your workspace and how to disconnect them.
 - [Device passcodes](docs/connections.md#devices-with-a-passcode) can protect a shared phone.
 - [Outbound traffic](docs/outbound-traffic.md) describes which features contact other services and what they send.

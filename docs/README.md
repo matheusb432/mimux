@@ -1,23 +1,25 @@
 # Mimux guides
 
-Mimux is a terminal-based agentic development environment (ADE). Start with [installation and setup](platform-installation.md), then [set up private access with Tailscale](tailscale-access.md) and [pair your phone](connections.md).
+New to Mimux? [Install it](../README.md#install-on-your-computer), [pair your phone](../README.md#pair-your-phone), then [connect Claude Code or Codex](#connect-claude-code-or-codex). The pages below go into more detail.
 
-Watch the silent demos · [Switch between phone and desktop](demo/mimux.mp4) · [Push a commit from your phone](demo/controls.mp4) · [Orchestrate agents across projects](demo/agents.mp4)
+Watch the silent demos: [Switch between phone and desktop](demo/mimux.mp4) · [Push a commit from your phone](demo/controls.mp4) · [Orchestrate agents across projects](demo/agents.mp4)
 
 | Topic | Guides |
 | --- | --- |
-| Phone | [Terminal controls and Git push](phone-controls.md) · [Android wake relay](android.md) · [Terminal notifications](terminal-notifications.md) |
+| Install | [From a release](release-installation.md) · [Setup, files and settings](platform-installation.md) · [Tailscale](tailscale-access.md) |
+| Phone | [Pair a phone](connections.md) · [Terminal controls and Git push](phone-controls.md) · [Notifications](terminal-notifications.md) |
+| Several computers | [Terminals and workspaces across computers](several-computers.md) · [Wake and sleep](waking-computers.md) · [Wake app for Android](android.md) |
 | Desktop | [Linux terminal](gui.md) · [Mimux Shell for GNOME](gui/quake.md#mimux-shell) · [Desktop pet](pet.md) |
 | Agents | [Architecture and MCP integrations](architecture.md) · [Coordinate two agents with Mimux and pwf](agent-orchestration.md) |
 | Tasks with pwf | [Setup](tasks/installation-and-update.md) · [Create and manage tasks](tasks/tasks.md) |
-| Git with gtl | [Setup](git/installation-and-update.md) · [Git workflows](git/git-workflows.md) · [Review diffs](git/diffs.md) |
-| Configuration | [Server configuration and log paths](platform-installation.md#platform-ownership) · [Terminal settings and themes](gui/configuration.md) · [Local apps](apps.md) |
-| Security | [Report a vulnerability](../SECURITY.md) · [Addresses and trust](connections.md#addresses-and-trust) · [What Mimux sends off your computer](outbound-traffic.md) |
-| Troubleshooting | [Mimux](platform-installation.md#checking-the-setup) · [pwf](tasks/troubleshooting.md) · [gtl](git/troubleshooting.md) |
+| Git with gtl | [Setup](git/installation-and-update.md) · [Git workflows](git/git-workflows.md) · [Review diffs](git/diffs.md) · [Sync checkouts](git/syncing-checkouts.md) |
+| Configuration | [Configuration files and logs](platform-installation.md#files-and-logs) · [Terminal settings and themes](gui/configuration.md) · [Local apps](apps.md) |
+| Security | [Report a vulnerability](../SECURITY.md) · [Security model](security-model.md) · [What Mimux sends off your computer](outbound-traffic.md) |
+| Troubleshooting | [Setup](platform-installation.md#checking-the-setup) · [Connections](connection-troubleshooting.md) · [pwf](tasks/troubleshooting.md) · [gtl](git/troubleshooting.md) |
 
 ## Connect Claude Code or Codex
 
-`mimux agents install` adds hooks that report agent activity to Mimux. It also registers two Model Context Protocol (MCP) servers so the agent can work with terminal sessions through `mimux mcp` and tasks through `pwf-mcp`.
+`mimux agents install` adds hooks to Claude Code and Codex, so Mimux can show what they are doing and [notify you](terminal-notifications.md) when they need you. It also gives them tools for terminals (`mimux mcp`) and tasks (`pwf-mcp`) through the Model Context Protocol (MCP).
 
 Put `mimux` and `pwf-mcp` on your `PATH`. Mimux skips an agent if its default configuration directory is missing. If you keep the configuration elsewhere, pass `--claude-home` or `--codex-home` to both commands.
 

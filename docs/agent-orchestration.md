@@ -1,8 +1,8 @@
 # Orchestrating agents across projects
 
-[Watch the 53-second illustrated demo](demo/agents.mp4) · [Explore the architecture](architecture.md)
+[Watch the recording](demo/agents.mp4) · [Explore the architecture](architecture.md)
 
-Orbit builds successfully, but its installer lives in another project, Forge. The demo uses scripted agent dialogue to show how you can coordinate the fix. The installation failure and fix were reproduced locally with sample projects.
+Orbit builds, but its installer fails, and the installer lives in another project, Forge. The video records two Claude Code sessions in the Mimux desktop window as one asks the other for the fix. It is trimmed for length, and both projects are samples.
 
 ## Follow the handoff
 
@@ -13,7 +13,7 @@ The agents use the Model Context Protocol (MCP) to call tools in two programs. *
 3. **Fix the installer.** The Forge agent reproduces the failure, changes the source path from `build/` to `dist/` and runs the installer again.
 4. **Verify from Orbit.** The lead reads the Forge terminal with `session_read`, runs the installed program with `--version` and closes the task with the result.
 
-To do this with your own projects, [register both projects](cli-api.md#projects-eight-database-mutations) in Mimux. Give the lead the tooling project ID, the failing command and the check that should pass after the fix. You can inspect either session from the [Agents panel](gui/agents.md).
+To do this with your own projects, add both to Mimux with **Home → Add project → New project…** and [connect your agents](README.md#connect-claude-code-or-codex). Give the lead the tooling project ID, the failing command and the check that should pass after the fix. You can inspect either session from the [Agents panel](gui/agents.md).
 
 ## Try a two-agent release review
 

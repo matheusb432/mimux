@@ -1,10 +1,12 @@
 # Install Mimux from a release
 
-Use a regular account on a [supported host](platform-installation.md#installing). Save the installer from the [GitHub Release](https://github.com/matheusb432/mimux/releases) and review it before running it. The downloads are unsigned. The installer checks the archive against the release's `SHA256SUMS` before replacing programs. A checksum catches corruption, but anyone who can replace both files can supply a matching checksum. Use a source you trust.
+The [README](../README.md#install-on-your-computer) has the short version. This page covers what the installer changes, the Linux desktop apps, choosing a version, installing offline, and removing Mimux. Check that your computer is [supported](platform-installation.md#installing) first.
+
+The downloads are unsigned. The installer checks each archive against the release's `SHA256SUMS` before it replaces anything. That catches a damaged download, but not one from someone who can replace both files, so download only from a source you trust.
 
 ## Linux
 
-Use Bash, GNU coreutils, tar, gzip and curl. Run the script from your first project's folder so [setup](platform-installation.md#setup) can offer to add it.
+You need Bash, GNU coreutils, tar, gzip and curl. Download `install.sh` from [GitHub Releases](https://github.com/matheusb432/mimux/releases), read it, and run it as your regular user from the folder of your first project, which [setup](platform-installation.md#setup) offers to add.
 
 ```sh
 bash ~/Downloads/install.sh
@@ -13,27 +15,44 @@ mimux up
 mimux doctor
 ```
 
-Add that export to your shell startup file if the directory is missing from your usual path. The installer writes programs to `~/.local/bin` and the [Neovim plugin](agents/tasks/nvim.md) to `$XDG_DATA_HOME/pwf/runtime` (normally `~/.local/share/pwf/runtime`).
+If `~/.local/bin` isn't usually on your `PATH`, add the `export` line to your shell's startup file. The programs go to `~/.local/bin`, and the [Neovim plugin](tasks/installation-and-update.md#neovim) to `~/.local/share/pwf/runtime`.
 
-For the native terminal and Mimo, use `bash ~/Downloads/install.sh --desktop` in place of the first command. In a GNOME session this also runs `gnome-extensions install --force` for [Mimux Shell](gui/quake.md#mimux-shell). Check the [desktop prerequisites](platform-installation.md#installing) first.
+On a computer you only reach over SSH, also [keep Mimux running after you log out](platform-installation.md#keep-mimux-running-after-you-log-out).
+
+### Linux desktop apps
+
+To include the native terminal and Mimo, the desktop pet, check their [requirements](platform-installation.md#installing) and run:
+
+```sh
+bash ~/Downloads/install.sh --desktop
+```
+
+In a GNOME session this also installs [Mimux Shell](gui/quake.md#mimux-shell), the GNOME extension that docks the terminal.
 
 ## Windows 11
 
-Run the downloaded script in PowerShell. If Windows marks it as downloaded from the internet, review the file before using `Unblock-File .\install.ps1`. Follow your organization's script execution policy.
+Download `install.ps1` from [GitHub Releases](https://github.com/matheusb432/mimux/releases) and read it. Windows blocks scripts by default. Allow them for this PowerShell window only, then run the installer from the folder you saved it in:
 
 ```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\install.ps1
 mimux up
 mimux doctor
 ```
 
-The installer writes to `%LOCALAPPDATA%\Programs\mimux` and adds that folder to the current PowerShell session and user PATH. Reopen other terminals to pick up the change. For phone terminals the installer prints an example firewall rule. Check the port and network profile with `mimux doctor` before running that rule in administrator PowerShell.
+If your organization manages the script policy, that first command may have no effect. Ask whoever manages it.
 
-## Choose a release or use local files
+The programs go to `%LOCALAPPDATA%\Programs\mimux`, which the installer adds to your `PATH`. Reopen other terminals to pick up the change. Phone terminals also need a [firewall rule](platform-installation.md#platform-differences).
 
-By default both scripts fetch the latest stable release. Use `--version X.Y.Z` or `-Version X.Y.Z` for a specific version. With `GITHUB_TOKEN` set, they read the release through GitHub's API. This mode also requires Python 3 on Linux.
+## Choose a version
 
-For a draft or offline install, download the installer, `SHA256SUMS`, the core archive for your host and the desktop archive if desired into the same folder. For example, with an authenticated GitHub CLI, replace `vX.Y.Z` with the selected tag and run one of the following.
+The installer uses the latest stable release. For another one, pass `--version X.Y.Z` on Linux or `-Version X.Y.Z` on Windows.
+
+If `GITHUB_TOKEN` is set, the installer reads the release through GitHub's API, which on Linux also needs Python 3.
+
+## Install offline
+
+Put the installer, `SHA256SUMS`, the archive for your computer and, if you want it, the desktop archive in one folder. With the GitHub CLI, replace `vX.Y.Z` with the release tag and run one of these.
 
 ```sh
 gh release download vX.Y.Z --repo matheusb432/mimux --dir release --pattern install.sh --pattern SHA256SUMS --pattern "mimux-*-$(uname -m)-unknown-linux-gnu.tar.gz"
@@ -45,15 +64,17 @@ gh release download vX.Y.Z --repo matheusb432/mimux --dir release --pattern inst
 .\release\install.ps1 -From release
 ```
 
-The source can also be a trusted HTTPS directory containing those files. These explicit sources receive no GitHub token.
+`--from` also takes an HTTPS address that serves the same files. Your GitHub token isn't sent there.
 
-## Upgrade
+## Update
 
-Save your work and run `mimux update` from a terminal outside Mimux. It checks the downloads, stops the server, replaces the programs, runs setup and starts the server again. Plain shell sessions end when the server stops. Use `mimux update X.Y.Z` for a specific release or `mimux update --from release` for the downloaded folder above. Check `mimux --version` and `mimux status` afterward.
+Save your work and run `mimux update` in a terminal outside Mimux. It checks the download, stops Mimux, replaces the programs and starts it again. Plain shells end when it stops. Use `mimux update X.Y.Z` for a specific release or `mimux update --from release` for a downloaded folder.
 
 ## Remove the programs
 
-Run [`mimux uninstall`](platform-installation.md#uninstalling) first to remove service registration and integrations. That guide covers optional data removal and remaining files, including firewall rules. Close running Mimux programs. Check that the files below belong to this installation before deleting them.
+1. Run [`mimux uninstall`](platform-installation.md#uninstalling), which removes the service and integrations and can delete your data.
+2. Close any Mimux programs still running.
+3. Delete the programs.
 
-- On Linux, remove `mimux`, `mimux-server`, `git-tools`, `gtl`, `pwf`, `pwf-nvim`, `pwf-mcp` and any installed `mimux-gui` and `mimux-pet` from `~/.local/bin`. Remove the plugin runtime directory above and its Neovim configuration. If you installed Mimux Shell, use `gnome-extensions uninstall mimux-shell@mimux.github.io`.
-- On Windows, delete `%LOCALAPPDATA%\Programs\mimux` and remove that entry from your user Path in **Edit environment variables for your account**.
+   - On Linux, delete `mimux`, `mimux-server`, `git-tools`, `gtl`, `pwf`, `pwf-nvim`, `pwf-mcp` and, if installed, `mimux-gui` and `mimux-pet` from `~/.local/bin`. Delete `~/.local/share/pwf/runtime` and its Neovim configuration. For Mimux Shell, run `gnome-extensions uninstall mimux-shell@mimux.github.io`.
+   - On Windows, delete `%LOCALAPPDATA%\Programs\mimux` and remove it from your user Path in **Edit environment variables for your account**.

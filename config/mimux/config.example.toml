@@ -1,6 +1,6 @@
 ## Starting fresh? Copy this file to the config.toml location for your platform.
 ## If you ran mimux setup, merge the settings you want into the existing tables.
-## [Configuration paths](../../docs/platform-installation.md#platform-ownership)
+## [Configuration paths](../../docs/platform-installation.md#files-and-logs)
 ##
 ## A single computer needs just its name. Choose a stable name in place of
 ## "studio". Use the same name as its SSH alias on other computers.
@@ -13,12 +13,12 @@ name = "studio"
 
 ## List other computers by SSH alias. Each alias must match that computer's
 ## remote.name. Mimux uses your existing SSH access to list its sessions.
-## [Remote sessions](../../docs/connections.md#sessions-on-other-hosts)
+## [Terminals on other computers](../../docs/several-computers.md#open-terminals-on-other-computers)
 # hosts = ["travel"]
 
 ## After changing the local HTTP port, run mimux setup to update the
 ## registered service. --port and MIMUX_PORT take precedence over this file.
-## [Server ports](../../docs/connections.md#command-line-controls)
+## [Server ports](../../docs/platform-installation.md#change-the-port)
 # [server]
 # port = 8765
 
@@ -33,7 +33,7 @@ name = "studio"
 ## Box sync can change Git remotes and fast-forward clean checkouts from
 ## trusted SSH hosts. Projects can override this computer's sync preference.
 ## Separately, turn off scheduled fetches from origin with periodic_fetch.
-## [Syncing Git checkouts](../../docs/connections.md#syncing-git-checkouts)
+## [Syncing Git checkouts](../../docs/git/syncing-checkouts.md)
 # [git]
 # box_sync = true
 # periodic_fetch = false

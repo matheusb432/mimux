@@ -11,21 +11,20 @@ matching version. Use `gtl doctor --json` for a machine-readable report.
 
 ## Server
 
-Mimux's server hosts gtl's server as its git module:
+gtl runs inside Mimux's server:
 
 ```bash
 gtl server status # health and client/server versions
-mimux up          # starts Mimux's server and its git module
+mimux up          # starts Mimux, and gtl with it
 mimux down
 mimux status
 ```
 
-`gtl server install`, `start`, `restart`, `stop` and `uninstall` point at `mimux up` and
-`mimux down`. If gtl cannot connect while Mimux's server is running, check Mimux's log for why the git module or its local socket failed to start. For example, another server may be using the socket.
+If gtl can't connect while Mimux is running, look in [Mimux's log](../platform-installation.md#files-and-logs) for why its Git module or local socket failed to start. For example, another server may be using the socket.
 
 The CLI and Mimux's server need the same data directory. If you've set
 `GIT_TOOLS_DATA_DIR`, `GIT_TOOLS_CONFIG` or `MIMUX_RUNTIME_DIR`, Mimux's server needs the same
-values in its environment. The CLI uses `--port` or `MIMUX_PORT` when supplied and otherwise uses the configured port. If it cannot connect, it reports which port it tried.
+values in its environment. If the CLI can't connect, it reports [which port](../platform-installation.md#change-the-port) it tried.
 
 ## Git window and settings
 

@@ -56,7 +56,7 @@ The server test [project_branches](../../../crates/gtl-server/src/server/tests/p
 
 ### Box sync
 
-[The user settings](../../connections.md#syncing-git-checkouts) control which projects join a round. `UpdateProjectBoxSync` sets or clears [this machine's project override](../../../crates/gtl-application/src/projects/update_project_box_sync.rs), and the branch stream carries both the override and the server default. The worker reads the [overrides](../../../crates/gtl-application/src/projects/box_sync.rs) with the active projects before probing peers. A failed read skips the round.
+[The user settings](../../git/syncing-checkouts.md) control which projects join a round. `UpdateProjectBoxSync` sets or clears [this machine's project override](../../../crates/gtl-application/src/projects/update_project_box_sync.rs), and the branch stream carries both the override and the server default. The worker reads the [overrides](../../../crates/gtl-application/src/projects/box_sync.rs) with the active projects before probing peers. A failed read skips the round.
 In each fetch round, [box sync](../../../crates/gtl-server/src/box_sync.rs) updates peer remotes and fast-forwards eligible shared checkouts that have opted in. Each box writes to its own checkouts, so the two boxes together sync in both directions.
 
 - Before fetching, the worker makes one SSH connection per peer. It checks which local active projects the peer also has at the same absolute path and lists the peer's branch tips and tag names for each. If a peer is unreachable, the round skips its fetches and leaves the corresponding checkouts and configuration as they are.

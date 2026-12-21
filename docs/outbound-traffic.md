@@ -1,7 +1,7 @@
 # Outbound traffic
 
 Mimux sends no usage statistics or crash reports.
-The server rotates its logs locally and deletes the oldest segments. See the [platform table](platform-installation.md) for log paths.
+The server rotates its logs locally and deletes the oldest segments. See [Files and logs](platform-installation.md#files-and-logs) for their paths.
 
 Each of the server requests below requires the corresponding setting or action.
 The server reads the settings below from Mimux's `config.toml` when it starts, and those of pwf's `config.toml` on each use.
@@ -56,14 +56,14 @@ The server reads the settings below from Mimux's `config.toml` when it starts, a
 - **To:** each host listed in `[remote] hosts`, using your SSH configuration. If a host stops answering, the server also probes it with `tailscale ping` and a connection to its SSH port on the local network.
 - **Carries:** the commands that list its sessions, follow their activity and agents, relay its terminals to your tabs, and probe and fetch the checkouts both machines hold; with a joined workspace, the workspace's records.
 - **Switch:** `[remote] hosts` in `config.toml`; `mimux workspace join` and `mimux workspace leave` start and stop replication.
-  [Sessions on other hosts](connections.md#sessions-on-other-hosts) and [One workspace on several machines](connections.md#one-workspace-on-several-machines) describe them.
+  [Open terminals on other computers](several-computers.md#open-terminals-on-other-computers) and [Share one workspace](several-computers.md#share-one-workspace) describe them.
 
 ### Waking machines
 
 - **To:** the broadcast address of the host's home network, and the home phone's wake relay.
 - **Carries:** a Wake-on-LAN packet holding the host's network card address, when you ask to wake it; a request for the relay's certificate list every few hours, repeated every few minutes while the relay does not answer.
 - **Switch:** `[remote] wake` and Wake, or `mimux wake`; `wake_relay` under `[remote]`.
-  [Waking a host](connections.md#waking-a-host) and [Waking through the home phone](connections.md#waking-through-the-home-phone) describe them.
+  [Wake a computer](waking-computers.md#wake-a-computer) and [Wake through a phone at home](waking-computers.md#wake-through-a-phone-at-home) describe them.
 
 ## Commands and buttons
 

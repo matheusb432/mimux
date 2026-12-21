@@ -1,6 +1,6 @@
 # Sessions
 
-PWF can start an agent with one or more task notes in the initial prompt. Preview the exact launch first:
+pwf can start an agent with one or more task notes in the initial prompt. Preview the exact launch first:
 
 ```bash
 pwf session app1 --dry-run

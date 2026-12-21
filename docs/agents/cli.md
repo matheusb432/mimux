@@ -19,7 +19,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | Process and listener health | [Server inspection](../../crates/mimux-cli/src/server.rs) |
 | Updating a release installation | [Update](../../crates/mimux-cli/src/update.rs) embeds [install.sh](../../install.sh) and [install.ps1](../../install.ps1) for their respective platforms. [Release test](../../crates/mimux-cli/tests/update.rs) |
 | Uninstalling with `mimux uninstall` | [Uninstall](../../crates/mimux-cli/src/uninstall.rs) uses the native service, Tailscale adapter, and agent installation code. [Purge](../../crates/mimux-cli/src/uninstall/purge.rs) lists the folders `--purge` deletes per platform. [Uninstall guide](../platform-installation.md#uninstalling) |
-| Setup checks via `mimux doctor` and the `mimux connect` report if Mimux fails to start | [Doctor](../../crates/mimux-cli/src/doctor.rs) runs the sibling [`mimux-server doctor`](../../crates/mimux-server/src/doctor.rs) to check the server's configuration readers and hosted releases. See [Setup checks](../platform-installation.md#checking-the-setup) and the failed `connect` report in [Connecting a phone](../connections.md). |
+| Setup checks via `mimux doctor` and the `mimux connect` report if Mimux fails to start | [Doctor](../../crates/mimux-cli/src/doctor.rs) runs the sibling [`mimux-server doctor`](../../crates/mimux-server/src/doctor.rs) to check the server's configuration readers and hosted releases. `connect` prints its error, then the doctor report. See [Setup checks](../platform-installation.md#checking-the-setup). |
 | Disposable demo, `mimux demo` | [CLI command](../../crates/mimux-cli/src/demo.rs), which runs the sibling [`mimux-server demo`](../../crates/mimux-server/src/demo.rs). [Demo guide](#demo) |
 | Tailscale state and handler classification | [Tailscale adapter](../../crates/mimux-cli/src/tailscale.rs) |
 | Connection and device commands | [CLI adapter](../../crates/mimux-cli/src/connections.rs) and [server command](../../crates/mimux-server/src/connections/command.rs) |
@@ -42,7 +42,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | The Ask conversations' `UserPromptSubmit` hook, `mimux ask context` | [Ask commands](../../crates/mimux-cli/src/ask.rs), over [the context pointer](../../crates/mimux-wire/src/ask.rs) the Ask window writes |
 | Machine output and exit status | [Output](../../crates/mimux-cli/src/output.rs) and [errors](../../crates/mimux-cli/src/error.rs) |
 | Local app listing | [App commands](../../crates/mimux-cli/src/apps.rs). [Apps guide](apps.md) |
-| Waking a configured host and exporting Android setup | [Wake command](../../crates/mimux-cli/src/wake.rs) follows [Waking a host](../connections.md#waking-a-host). Its QR mode runs the installed server's [computer list writer](android.md#the-computer-list) without contacting the service. |
+| Waking a configured host and exporting Android setup | [Wake command](../../crates/mimux-cli/src/wake.rs) follows [Waking a host](../waking-computers.md#wake-a-computer). Its QR mode runs the installed server's [computer list writer](android.md#the-computer-list) without contacting the service. |
 | The MCP server coding agents run as `mimux mcp` | [MCP crate](../../crates/mimux-mcp/src/lib.rs). [MCP guide](mcp.md) |
 | The phone card's switch and status, `mimux phone-card` | [Phone card commands](../../crates/mimux-cli/src/phone_card.rs). [Phone card guide](backend.md#phone-card) |
 | Resource monitor recordings, reports, waits, and snapshots | [Monitor commands](../../crates/mimux-cli/src/monitor.rs). [Resource monitor guide](backend.md#resource-monitors) |
@@ -127,6 +127,12 @@ The HTTPS root mapping also serves [Android app releases](backend.md#android-app
 [CLI instructions](../../crates/mimux-cli/AGENTS.md#effects-and-output) describe which Tailscale changes the CLI can make.
 The [command runner](../../crates/mimux-cli/src/process.rs) shares one deadline across execution and output collection, including pipes retained by descendants.
 [Handler classification](../../crates/mimux-cli/src/tailscale.rs) accepts equivalent loopback targets and refuses foreign roots, Funnel, TCP forwarding on 443, and mixed 443 handlers without a force path.
+
+The server runs `mimux tailscale` status, enable and disable with `--json` and checks each [report](../cli-api.md#status-reports) against its exit code.
+A successful enable or disable RPC returns the access the CLI reported. A failed one carries a typed error detail: a conflict report becomes `TAILSCALE_CONFLICT`, and other failures become `TAILSCALE_UNAVAILABLE` with their code as a Protobuf enum, which the browser decodes to choose a setup instruction. It then refreshes the status, because a failed change can still apply partially.
+An older CLI report without a code, an unknown code, or an unsupported report version produces `cli_incompatible`, whose instruction sends the user to `mimux doctor`. An exit without a report is a CLI failure: the server logs its stderr and does not classify it. Build and install matching clients and servers when changing this contract.
+Each `mimux tailscale` invocation spends at most 10 seconds on all of its `tailscale` calls and reports `command_timed_out` when that budget runs out. The server stops the CLI two seconds later and reports the same category with `UNAVAILABLE`, before the browser's own request deadline.
+Disable reads the Serve configuration before the node's state, so while no handler targets Mimux it reports access disabled even when Tailscale is stopped or logged out.
 
 ## Output and verification
 

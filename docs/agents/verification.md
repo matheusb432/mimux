@@ -116,6 +116,17 @@ Use `just up` for an isolated served client and `just build-client --release` fo
 
 When a change depends on physical-phone behavior or an installed iOS PWA, verify it on the device. Desktop Chromium checks cannot establish either.
 
+### Installed iPhone app
+
+Desktop browser automation uses Chromium because Linux Playwright WebKit lacks WebTransport, so check the installed iPhone app by hand.
+
+1. With the owner's authorization, run `just ship` to build, verify, and restart the installed server.
+2. Keep Tailscale connected on the computer and phone. If a firewall filters `tailscale0`, [allow the stream port](../connection-troubleshooting.md#the-app-opens-but-terminals-stay-empty).
+3. Fully close and reopen the app from the Home Screen. The new service-worker cache version updates the client, so it needs no reinstall or new pairing.
+4. Open several terminals, type, run a screen-redrawing program, switch tabs, and check that activity markers and shared profile tabs update.
+5. Switch apps and return, lock and unlock the phone, then briefly disconnect and reconnect Tailscale. Confirm output resumes and input is neither lost nor duplicated.
+6. Open **Pair a device** and pair another browser to check that completion appears immediately. Revoke that test device and confirm its streams stop.
+
 ## Release identity
 
 Run `just check-release-tag vX.Y.Z` with the proposed tag. It uses Cargo and jq to check the tag against the version shared by the workspace packages.
@@ -153,7 +164,7 @@ Xvfb checks cover X11 clients, such as the pet and the oracle's Ghostty.
 mimux-gui's scenes, GTK tests, renderer oracle, and Mimux Shell checks run in a private headless GNOME Shell or on Xvfb, as [mimux-gui checks](gui-checks.md) describe.
 `just pet desktop` runs [the desktop pet's tests](../../crates/mimux-pet/tests/desktop.rs) under these rules, each on its own Xvfb display; the GUI startup check has a private session bus, and the other tests disable bus access.
 
-Linux gates do not compile macOS or Windows conditional code.
+Linux gates do not compile macOS or Windows conditional code. [Installation checks](installation-checks.md) lists what to run on each platform.
 The [Linux workflow](../../.github/workflows/linux.yml) runs the workspace gates on main and release tags.
 The [Windows workflow](../../.github/workflows/windows.yml) runs as part of a tagged release. It tests the packaged service and CLI on a disposable runner. The [macOS workflow](../../.github/workflows/macos.yml) runs on manual dispatch.
 The [development database action](../../.github/actions/setup-dev-database/action.yml) runs `just infra migrate-dev` on tags. Other runs can reuse a database cached for the runner OS, migration catalogs and setup code.
