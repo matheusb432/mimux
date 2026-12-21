@@ -18,7 +18,7 @@ use std::{
 
 use clap::Args;
 
-use self::registered::ReportHarness;
+use self::registered::{InstalledPrograms, McpServerEntry, ReportHarness};
 use crate::error::Error;
 
 const CLAUDE_SETTINGS_FILE_NAME: &str = "settings.json";
@@ -68,6 +68,8 @@ struct McpServersEdit {
     present: Vec<String>,
     /// The names `install` left to the entries that run something else under them.
     taken: Vec<&'static str>,
+    /// The servers `install` left out because this computer lacks their programs.
+    not_installed: Vec<&'static McpServerEntry>,
 }
 
 /// A harness whose home the command edits.
@@ -186,16 +188,17 @@ pub(crate) fn uninstall(homes: Homes, dry_run: bool) -> Result<String, Error> {
 fn edit(direction: Direction, homes: Homes, dry_run: bool) -> Result<String, Error> {
     let home_directory = std::env::home_dir();
     let wording = Wording { direction, dry_run };
+    let programs = installed_programs();
     let mut plan = Plan::default();
     match CLAUDE_CODE.home(homes.claude_home, home_directory.as_deref())? {
         Home::Edited(home, source) => {
             let state_path = claude_state_path(&home, source, home_directory.as_deref());
-            plan_claude_code(&mut plan, &home, &state_path, wording)?;
+            plan_claude_code(&mut plan, &home, &state_path, programs, wording)?;
         }
         Home::Missing(home) => plan.skip(&CLAUDE_CODE, &home),
     }
     match CODEX.home(homes.codex_home, home_directory.as_deref())? {
-        Home::Edited(home, _) => plan_codex(&mut plan, &home, wording)?,
+        Home::Edited(home, _) => plan_codex(&mut plan, &home, programs, wording)?,
         Home::Missing(home) => plan.skip(&CODEX, &home),
     }
     if !dry_run && !plan.writes.is_empty() {
@@ -240,10 +243,17 @@ pub(crate) struct McpServersRegistration {
     pub(crate) missing: Vec<String>,
     /// The names an entry running another command holds, so `install` adds no server there.
     pub(crate) taken: Vec<&'static str>,
+    /// The servers `install` would leave out because this computer lacks their programs.
+    pub(crate) not_installed: Vec<&'static str>,
+}
+
+fn installed_programs() -> InstalledPrograms {
+    InstalledPrograms::on_path(std::env::var_os("PATH").as_deref())
 }
 
 pub(crate) fn registrations() -> Registrations {
     let home_directory = std::env::home_dir();
+    let programs = installed_programs();
     let claude_code = CLAUDE_CODE
         .home(None, home_directory.as_deref())
         .map(|home| match home {
@@ -256,7 +266,7 @@ pub(crate) fn registrations() -> Registrations {
                 ),
                 mcp_servers: mcp_servers_registration(
                     &claude_state_path(&home, source, home_directory.as_deref()),
-                    claude_mcp::install,
+                    |text| claude_mcp::install(text, programs),
                 ),
             },
         });
@@ -272,7 +282,9 @@ pub(crate) fn registrations() -> Registrations {
                         &hooks::CODEX,
                         Some(&config_path),
                     ),
-                    mcp_servers: mcp_servers_registration(&config_path, codex_config::install),
+                    mcp_servers: mcp_servers_registration(&config_path, |text| {
+                        codex_config::install(text, programs)
+                    }),
                 }
             }
         });
@@ -310,6 +322,7 @@ fn mcp_servers_registration<E: std::error::Error>(
         file: path.to_owned(),
         missing: edit.changed,
         taken: edit.taken,
+        not_installed: edit.not_installed.iter().map(|entry| entry.name).collect(),
     })
 }
 
@@ -317,6 +330,7 @@ fn plan_claude_code(
     plan: &mut Plan,
     home: &Path,
     state_path: &Path,
+    programs: InstalledPrograms,
     wording: Wording,
 ) -> Result<(), Error> {
     let settings_path = home.join(CLAUDE_SETTINGS_FILE_NAME);
@@ -340,7 +354,7 @@ fn plan_claude_code(
     }
     let state = read(state_path)?;
     let edit = match wording.direction {
-        Direction::Install => claude_mcp::install(state.as_deref()),
+        Direction::Install => claude_mcp::install(state.as_deref(), programs),
         Direction::Uninstall => claude_mcp::uninstall(state.as_deref()),
     }
     .map_err(|error| uneditable(state_path, &error))?;
@@ -348,7 +362,12 @@ fn plan_claude_code(
     Ok(())
 }
 
-fn plan_codex(plan: &mut Plan, home: &Path, wording: Wording) -> Result<(), Error> {
+fn plan_codex(
+    plan: &mut Plan,
+    home: &Path,
+    programs: InstalledPrograms,
+    wording: Wording,
+) -> Result<(), Error> {
     let hooks_path = home.join(CODEX_HOOKS_FILE_NAME);
     let hooks_text = read(&hooks_path)?;
     let edit = match wording.direction {
@@ -371,7 +390,7 @@ fn plan_codex(plan: &mut Plan, home: &Path, wording: Wording) -> Result<(), Erro
         ));
     }
     let edit = match wording.direction {
-        Direction::Install => codex_config::install(config.as_deref()),
+        Direction::Install => codex_config::install(config.as_deref(), programs),
         Direction::Uninstall => codex_config::uninstall(config.as_deref()),
     }
     .map_err(|error| uneditable(&config_path, &error))?;
@@ -421,6 +440,15 @@ impl Plan {
             self.lines.push(format!(
                 "{path_text} has an MCP server named `{name}` that runs another command, so mimux leaves it and adds no `{name}` server there."
             ));
+        }
+        for entry in edit.not_installed {
+            let line = format!(
+                "Left out the `{}` MCP server: `{}` is not on your PATH. Once it is, run `mimux agents install` again.",
+                entry.name, entry.command
+            );
+            if !self.lines.contains(&line) {
+                self.lines.push(line);
+            }
         }
         if !edit.changed.is_empty() {
             self.lines.push(format!(

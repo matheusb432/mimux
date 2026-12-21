@@ -2,7 +2,7 @@
 //! them whether `install` wrote it or the user's own configuration did, such as through an
 //! absolute path or with its errors silenced.
 
-use std::path::Path;
+use std::{ffi::OsStr, path::Path};
 
 const MIMUX_PROGRAM: &str = "mimux";
 const PWF_MCP_PROGRAM: &str = "pwf-mcp";
@@ -42,7 +42,34 @@ pub(super) enum McpServer {
     Pwf,
 }
 
+/// The optional MCP server programs this computer has, so `install` adds no entry that cannot
+/// start.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct InstalledPrograms {
+    pub(super) pwf_mcp: bool,
+}
+
+impl InstalledPrograms {
+    pub(super) fn on_path(search_path: Option<&OsStr>) -> Self {
+        let file_name = format!("{PWF_MCP_PROGRAM}{}", std::env::consts::EXE_SUFFIX);
+        Self {
+            pwf_mcp: search_path.is_some_and(|search_path| {
+                std::env::split_paths(search_path)
+                    .any(|directory| directory.join(&file_name).is_file())
+            }),
+        }
+    }
+
+    pub(super) const fn has(self, server: McpServer) -> bool {
+        match server {
+            McpServer::Mimux => true,
+            McpServer::Pwf => self.pwf_mcp,
+        }
+    }
+}
+
 /// An MCP server as `install` registers it.
+#[derive(Debug)]
 pub(super) struct McpServerEntry {
     pub(super) server: McpServer,
     pub(super) name: &'static str,
@@ -155,7 +182,7 @@ fn mimux_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
 fn program_name(program: &str) -> &str {
     Path::new(program)
         .file_name()
-        .and_then(std::ffi::OsStr::to_str)
+        .and_then(OsStr::to_str)
         .unwrap_or(program)
 }
 
@@ -192,6 +219,20 @@ mod tests {
         ] {
             assert_eq!(report_harness(command), harness, "{command}");
         }
+    }
+
+    #[test]
+    fn pwf_is_installed_once_its_program_is_in_a_directory_of_the_search_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let search_path =
+            std::env::join_paths([Path::new("/nonexistent"), directory.path()]).unwrap();
+        let installed = || InstalledPrograms::on_path(Some(&search_path)).pwf_mcp;
+
+        assert!(!installed());
+        let program = format!("pwf-mcp{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(directory.path().join(program), "").unwrap();
+        assert!(installed());
+        assert!(!InstalledPrograms::on_path(None).pwf_mcp);
     }
 
     #[test]

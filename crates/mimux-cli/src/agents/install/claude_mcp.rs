@@ -7,14 +7,17 @@ use serde_json::value::RawValue;
 use super::{
     McpServersEdit,
     ordered_object::{self, OrderedObject},
-    registered::{MCP_SERVERS, McpServer, McpServerEntry, mcp_server},
+    registered::{InstalledPrograms, MCP_SERVERS, McpServer, McpServerEntry, mcp_server},
 };
 
 const SERVERS_MEMBER: &str = "mcpServers";
 
-/// Adds each MCP server no entry runs yet, under its name unless another entry holds it, keeping
-/// the rest of `text` as written.
-pub(super) fn install(text: Option<&str>) -> Result<McpServersEdit, serde_json::Error> {
+/// Adds each MCP server no entry runs yet and `programs` has, under its name unless another entry
+/// holds it, keeping the rest of `text` as written.
+pub(super) fn install(
+    text: Option<&str>,
+    programs: InstalledPrograms,
+) -> Result<McpServersEdit, serde_json::Error> {
     let file = ordered_object::parse(text.unwrap_or("{}"))?;
     let servers = match file.get(SERVERS_MEMBER) {
         Some(servers) => ordered_object::parse(servers.get())?,
@@ -32,6 +35,8 @@ pub(super) fn install(text: Option<&str>) -> Result<McpServersEdit, serde_json::
             .find(|(_, server)| *server == Some(entry.server))
         {
             edit.present.push(name.clone());
+        } else if !programs.has(entry.server) {
+            edit.not_installed.push(entry);
         } else if servers.get(entry.name).is_some() {
             edit.taken.push(entry.name);
         } else {
@@ -133,6 +138,8 @@ mod tests {
 
     use super::*;
 
+    const WITH_PWF: InstalledPrograms = InstalledPrograms { pwf_mcp: true };
+
     /// A user's own registration of pwf under another name, beside a server mimux does not run.
     const STATE: &str = r#"{
   "numStartups": 3,
@@ -154,7 +161,7 @@ mod tests {
 
     #[test]
     fn installing_adds_only_the_servers_no_entry_runs_and_keeps_the_rest_as_written() {
-        let edit = install(Some(STATE)).unwrap();
+        let edit = install(Some(STATE), WITH_PWF).unwrap();
         assert_eq!(edit.present, ["tasks"]);
         assert_eq!(edit.changed, ["mimux"]);
         let written = edit.contents.unwrap();
@@ -170,9 +177,14 @@ mod tests {
             json(&written)["mcpServers"]["mimux"],
             json!({"type": "stdio", "command": "mimux", "args": ["mcp"], "env": {}})
         );
-        assert!(install(Some(&written)).unwrap().contents.is_none());
+        assert!(
+            install(Some(&written), WITH_PWF)
+                .unwrap()
+                .contents
+                .is_none()
+        );
 
-        let fresh = install(None).unwrap();
+        let fresh = install(None, WITH_PWF).unwrap();
         assert_eq!(fresh.changed, ["mimux", "pwf"]);
         assert_eq!(
             json(&fresh.contents.unwrap())["mcpServers"]["pwf"],
@@ -181,8 +193,25 @@ mod tests {
     }
 
     #[test]
+    fn pwf_is_added_only_where_it_is_installed_and_its_own_entry_stays() {
+        let without_pwf = InstalledPrograms { pwf_mcp: false };
+        let fresh = install(None, without_pwf).unwrap();
+        assert_eq!(fresh.changed, ["mimux"]);
+        assert_eq!(fresh.not_installed.len(), 1);
+        assert!(json(&fresh.contents.unwrap())["mcpServers"]["pwf"].is_null());
+
+        let registered = install(Some(STATE), without_pwf).unwrap();
+        assert_eq!(registered.present, ["tasks"]);
+        assert!(registered.not_installed.is_empty());
+    }
+
+    #[test]
     fn a_name_another_command_holds_is_left_to_it() {
-        let edit = install(Some(r#"{"mcpServers": {"pwf": {"command": "other-pwf"}}}"#)).unwrap();
+        let edit = install(
+            Some(r#"{"mcpServers": {"pwf": {"command": "other-pwf"}}}"#),
+            WITH_PWF,
+        )
+        .unwrap();
         assert_eq!(edit.taken, ["pwf"]);
         assert_eq!(edit.changed, ["mimux"]);
         assert_eq!(
@@ -193,7 +222,7 @@ mod tests {
 
     #[test]
     fn uninstalling_removes_the_servers_under_any_name_and_keeps_the_rest() {
-        let installed = install(Some(STATE)).unwrap().contents.unwrap();
+        let installed = install(Some(STATE), WITH_PWF).unwrap().contents.unwrap();
         let edit = uninstall(Some(&installed)).unwrap();
         assert_eq!(edit.changed, ["tasks", "mimux"]);
         let state = json(&edit.contents.unwrap());

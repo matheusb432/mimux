@@ -87,6 +87,7 @@
 ## Registration
 
 `mimux agents install` registers the installed `mimux mcp` and `pwf-mcp` for Claude Code and Codex beside [the agent hooks](terminal/agents.md#agent-status), and `mimux agents uninstall` removes them; both print their changes, and `--dry-run` prints them without writing.
+`install` leaves out `pwf-mcp` while no directory on `PATH` holds it, and says so.
 For Claude Code it writes the user-scope entry `claude mcp add --scope user` writes, in the `.claude.json` Claude Code reads with that home: the home directory's for the default `~/.claude`, and the home's own for any other home or one `CLAUDE_CONFIG_DIR` names; for Codex it writes an `mcp_servers` table in the home's `config.toml`.
 An entry that already runs `mimux mcp` or `pwf-mcp`, under any name, counts as registered, so an entry the user's own configuration wrote stays as written, and `uninstall` removes such entries too; [the registered entries](../../crates/mimux-cli/src/agents/install/registered.rs) own the commands and how they are recognized.
 

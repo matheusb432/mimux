@@ -5,7 +5,7 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value, 
 
 use super::{
     McpServersEdit,
-    registered::{MCP_SERVERS, McpServer, McpServerEntry, mcp_server},
+    registered::{InstalledPrograms, MCP_SERVERS, McpServer, McpServerEntry, mcp_server},
 };
 
 const SERVERS_TABLE: &str = "mcp_servers";
@@ -20,9 +20,12 @@ pub(super) enum CodexConfigError {
     ServersNotATable,
 }
 
-/// Adds each MCP server no entry runs yet, under its name unless another entry holds it, keeping
-/// the rest of `text` as written.
-pub(super) fn install(text: Option<&str>) -> Result<McpServersEdit, CodexConfigError> {
+/// Adds each MCP server no entry runs yet and `programs` has, under its name unless another entry
+/// holds it, keeping the rest of `text` as written.
+pub(super) fn install(
+    text: Option<&str>,
+    programs: InstalledPrograms,
+) -> Result<McpServersEdit, CodexConfigError> {
     let mut document: DocumentMut = text.unwrap_or_default().parse()?;
     let registered: Vec<(String, Option<McpServer>)> = match document.get(SERVERS_TABLE) {
         Some(servers) => servers
@@ -41,6 +44,8 @@ pub(super) fn install(text: Option<&str>) -> Result<McpServersEdit, CodexConfigE
             .find(|(_, server)| *server == Some(entry.server))
         {
             edit.present.push(name.clone());
+        } else if !programs.has(entry.server) {
+            edit.not_installed.push(entry);
         } else if registered.iter().any(|(name, _)| name == entry.name) {
             edit.taken.push(entry.name);
         } else {
@@ -181,6 +186,8 @@ fn server_inline_table(entry: &McpServerEntry) -> InlineTable {
 mod tests {
     use super::*;
 
+    const WITH_PWF: InstalledPrograms = InstalledPrograms { pwf_mcp: true };
+
     /// A user's own registration of pwf under another name, beside a server mimux does not run.
     const CONFIG: &str = r#"model = "gpt-5"
 
@@ -197,7 +204,7 @@ url = "https://example.com/mcp"
 
     #[test]
     fn installing_adds_only_the_servers_no_entry_runs_and_keeps_the_rest_as_written() {
-        let edit = install(Some(CONFIG)).unwrap();
+        let edit = install(Some(CONFIG), WITH_PWF).unwrap();
         assert_eq!(edit.present, ["tasks"]);
         assert_eq!(edit.changed, ["mimux"]);
         let written = edit.contents.unwrap();
@@ -208,9 +215,14 @@ url = "https://example.com/mcp"
             ),
             "{written}"
         );
-        assert!(install(Some(&written)).unwrap().contents.is_none());
+        assert!(
+            install(Some(&written), WITH_PWF)
+                .unwrap()
+                .contents
+                .is_none()
+        );
 
-        let fresh = install(None).unwrap().contents.unwrap();
+        let fresh = install(None, WITH_PWF).unwrap().contents.unwrap();
         assert!(!fresh.contains("[mcp_servers]"), "{fresh}");
         assert!(
             fresh.contains("[mcp_servers.pwf]\ncommand = \"pwf-mcp\"\nenv_vars = [\n"),
@@ -219,14 +231,27 @@ url = "https://example.com/mcp"
     }
 
     #[test]
+    fn pwf_is_added_only_where_it_is_installed_and_its_own_entry_stays() {
+        let without_pwf = InstalledPrograms { pwf_mcp: false };
+        let fresh = install(None, without_pwf).unwrap();
+        assert_eq!(fresh.changed, ["mimux"]);
+        assert_eq!(fresh.not_installed.len(), 1);
+        assert!(!fresh.contents.unwrap().contains("pwf-mcp"));
+
+        let registered = install(Some(CONFIG), without_pwf).unwrap();
+        assert_eq!(registered.present, ["tasks"]);
+        assert!(registered.not_installed.is_empty());
+    }
+
+    #[test]
     fn an_inline_or_dotted_mcp_servers_table_takes_the_servers_in_its_own_form() {
         let inline = "mcp_servers = { docs = { url = \"https://example.com/mcp\" } }\n";
         let dotted = "mcp_servers.docs.url = \"https://example.com/mcp\"\n";
         for text in [inline, dotted] {
-            let edit = install(Some(text)).unwrap();
+            let edit = install(Some(text), WITH_PWF).unwrap();
             assert_eq!(edit.changed, ["mimux", "pwf"], "{text}");
             let written = edit.contents.unwrap();
-            let again = install(Some(&written)).unwrap();
+            let again = install(Some(&written), WITH_PWF).unwrap();
             assert_eq!(again.present, ["mimux", "pwf"], "{written}");
             assert!(again.contents.is_none(), "{written}");
             let uninstalled = uninstall(Some(&written)).unwrap();
@@ -239,7 +264,7 @@ url = "https://example.com/mcp"
                 "{written}"
             );
         }
-        let inline_written = install(Some(inline)).unwrap().contents.unwrap();
+        let inline_written = install(Some(inline), WITH_PWF).unwrap().contents.unwrap();
         assert!(
             inline_written.starts_with(
                 "mcp_servers = { docs = { url = \"https://example.com/mcp\" }, mimux = { command = \"mimux\", args = [\"mcp\"], env_vars = [\"MIMUX_PORT\", "
@@ -250,7 +275,7 @@ url = "https://example.com/mcp"
             inline_written.ends_with("\"XDG_CONFIG_HOME\"] } }\n"),
             "{inline_written}"
         );
-        let dotted_written = install(Some(dotted)).unwrap().contents.unwrap();
+        let dotted_written = install(Some(dotted), WITH_PWF).unwrap().contents.unwrap();
         assert!(
             dotted_written.starts_with(&format!("{dotted}\n[mcp_servers.mimux]\n")),
             "{dotted_written}"
@@ -259,7 +284,11 @@ url = "https://example.com/mcp"
 
     #[test]
     fn a_name_another_command_holds_is_left_to_it() {
-        let edit = install(Some("[mcp_servers.mimux]\ncommand = \"mimux-dev\"\n")).unwrap();
+        let edit = install(
+            Some("[mcp_servers.mimux]\ncommand = \"mimux-dev\"\n"),
+            WITH_PWF,
+        )
+        .unwrap();
         assert_eq!(edit.taken, ["mimux"]);
         assert_eq!(edit.changed, ["pwf"]);
         assert!(
@@ -271,7 +300,7 @@ url = "https://example.com/mcp"
 
     #[test]
     fn uninstalling_removes_the_servers_under_any_name_and_keeps_the_rest() {
-        let installed = install(Some(CONFIG)).unwrap().contents.unwrap();
+        let installed = install(Some(CONFIG), WITH_PWF).unwrap().contents.unwrap();
         let edit = uninstall(Some(&installed)).unwrap();
         assert_eq!(edit.changed, ["tasks", "mimux"]);
         assert_eq!(
@@ -290,7 +319,7 @@ url = "https://example.com/mcp"
     #[test]
     fn a_file_that_is_not_toml_or_whose_servers_are_not_a_table_is_refused() {
         for text in ["model = ", "mcp_servers = 1"] {
-            assert!(install(Some(text)).is_err(), "{text}");
+            assert!(install(Some(text), WITH_PWF).is_err(), "{text}");
             assert!(uninstall(Some(text)).is_err(), "{text}");
         }
     }

@@ -131,12 +131,17 @@ fn mcp_servers_check(harness: &Harness, servers: Result<McpServersRegistration, 
         );
     }
     if servers.missing.is_empty() {
+        let file = servers.file.display();
         return Check::pass(
             harness.mcp_servers,
-            format!(
-                "`{}` registers the mimux and pwf MCP servers.",
-                servers.file.display()
-            ),
+            if servers.not_installed.is_empty() {
+                format!("`{file}` registers the mimux and pwf MCP servers.")
+            } else {
+                format!(
+                    "`{file}` registers the mimux MCP server; {} is not installed.",
+                    servers.not_installed.join(" and ")
+                )
+            },
         );
     }
     Check::fail(
@@ -187,6 +192,7 @@ mod tests {
             file: PathBuf::from("/home/someone/.codex/config.toml"),
             missing: missing.iter().map(|&name| name.to_owned()).collect(),
             taken: taken.to_vec(),
+            not_installed: Vec::new(),
         }
     }
 

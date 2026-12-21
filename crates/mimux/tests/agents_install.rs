@@ -67,8 +67,9 @@ fn hook_commands(hooks: &Value, event: &str) -> Vec<String> {
 }
 
 /// A Claude Code and a Codex home where the user's own configuration registered pwf under
-/// another name and wired Codex's report hooks through an absolute path.
+/// another name and wired Codex's report hooks through an absolute path, with pwf installed.
 fn users_own_configuration(fixture: &Fixture) -> TestResult {
+    fixture.install("pwf-mcp", "exit 1\n")?;
     let home = fixture.path("home");
     fs::create_dir_all(home.join(".claude"))?;
     fs::create_dir_all(home.join(".codex"))?;
