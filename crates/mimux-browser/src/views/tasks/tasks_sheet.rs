@@ -4,9 +4,10 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_client::{MimuxClient, tasks_request};
-use mimux_i18n::use_i18n;
+use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{HostSession, ProjectId, task_session::SESSION_TASKS_MAX};
 use pwf_models::task::TaskId;
+use tonic::{Code, Status};
 
 use super::{
     task_changes_feed::use_task_changes,
@@ -44,6 +45,29 @@ impl TasksSheetState {
         match self {
             Self::Task(task) => Some(task),
             Self::Closed | Self::List => None,
+        }
+    }
+}
+
+/// Why the sheet shows no list of tasks.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum TaskListFailure {
+    /// pwf has no project with the workspace project's ID.
+    ProjectUnknown,
+    Unavailable {
+        reason: String,
+    },
+}
+
+impl TaskListFailure {
+    /// The project is the only record a listing names, so nothing else can be missing.
+    fn from_status(locale: Locale, status: &Status) -> Self {
+        if status.code() == Code::NotFound {
+            Self::ProjectUnknown
+        } else {
+            Self::Unavailable {
+                reason: module_status_message(locale, status),
+            }
         }
     }
 }
@@ -124,8 +148,12 @@ fn TasksSheetContent(
                 .tasks()
                 .list_tasks(tasks_request(request))
                 .await
-                .map_err(|status| module_status_message(locale, &status))?;
-            TaskList::from_response(response.into_inner()).map_err(|error| error.to_string())
+                .map_err(|status| TaskListFailure::from_status(locale, &status))?;
+            TaskList::from_response(response.into_inner()).map_err(|error| {
+                TaskListFailure::Unavailable {
+                    reason: error.to_string(),
+                }
+            })
         }
     });
     let selected = Memo::new(move |_| route.state.with(|state| state.task().cloned()));
@@ -226,7 +254,7 @@ fn TasksSheetContent(
 
 #[component]
 fn TaskListContent(
-    list: Memo<Option<Result<TaskList, String>>>,
+    list: Memo<Option<Result<TaskList, TaskListFailure>>>,
     select: Callback<Option<TaskId>>,
     marks: RwSignal<TaskMarks>,
 ) -> impl IntoView {
@@ -237,7 +265,10 @@ fn TaskListContent(
             view! { <StatusState message=t_string!(i18n, tasks.loading) variant=StatusStateVariant::Loading /> }
                 .into_any()
         }
-        Some(Err(reason)) => {
+        Some(Err(TaskListFailure::ProjectUnknown)) => {
+            view! { <StatusState message=t_string!(i18n, tasks.project_unknown) /> }.into_any()
+        }
+        Some(Err(TaskListFailure::Unavailable { reason })) => {
             view! {
                 <StatusState
                     message=t_string!(i18n, tasks.unavailable, reason = reason)
@@ -251,5 +282,27 @@ fn TaskListContent(
         }
         Some(Ok(list)) => view! { <TaskLines list select marks /> }.into_any(),
     }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_i18n::Locale;
+    use tonic::Status;
+
+    use super::TaskListFailure;
+
+    #[test]
+    fn a_project_pwf_does_not_know_is_no_failed_read() {
+        assert_eq!(
+            TaskListFailure::from_status(Locale::en, &Status::not_found("project not found: QLL")),
+            TaskListFailure::ProjectUnknown
+        );
+        assert_eq!(
+            TaskListFailure::from_status(Locale::en, &Status::internal("database is locked")),
+            TaskListFailure::Unavailable {
+                reason: "database is locked".to_owned()
+            }
+        );
     }
 }

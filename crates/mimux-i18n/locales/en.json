@@ -1970,6 +1970,7 @@
     "none": "No open tasks",
     "unavailable": "Tasks could not be read: {{ reason }}",
     "hidden_one": "{{ count }} more not shown",
+    "project_unknown": "No tasks set up for this project. Add it with pwf project add on your computer.",
     "hidden_other": "{{ count }} more not shown",
     "running": "running",
     "waiting": "waiting",

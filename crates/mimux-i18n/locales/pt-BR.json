@@ -1970,6 +1970,7 @@
     "none": "Nenhuma tarefa aberta",
     "unavailable": "Não foi possível ler as tarefas: {{ reason }}",
     "hidden_one": "Mais {{ count }} não exibida",
+    "project_unknown": "Este projeto ainda não tem tarefas configuradas. Adicione-o com pwf project add no computador.",
     "hidden_other": "Mais {{ count }} não exibidas",
     "running": "em execução",
     "waiting": "aguardando",
