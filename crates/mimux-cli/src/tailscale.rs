@@ -21,9 +21,9 @@ const TAILSCALE_APP_COMMAND: Option<&str> = if cfg!(target_os = "macos") {
     None
 };
 const SERVE_PERMISSION_HINT: &str = if cfg!(target_os = "linux") {
-    ". If your user lacks permission, run `sudo tailscale set --operator=$USER` and try again"
+    "If your user lacks permission, run `sudo tailscale set --operator=$USER` and try again"
 } else {
-    ". If your user lacks permission, ask the tailnet owner to grant Serve permission"
+    "If your user lacks permission, ask the tailnet owner to grant Serve permission"
 };
 pub(crate) const MINIMUM_MAJOR_VERSION: u32 = 1;
 pub(crate) const MINIMUM_MINOR_VERSION: u32 = 52;
@@ -457,12 +457,18 @@ fn spawn_tailscale(
 fn run_serve_mutation(runner: &CommandRunner, arguments: &[String]) -> Result<(), Error> {
     run_tailscale(runner, arguments).map_err(|error| match error {
         Error::TailscaleUnavailable(mut error) => {
-            error.message.push_str(SERVE_PERMISSION_HINT);
+            error.message = with_serve_permission_hint(&error.message);
             Error::TailscaleUnavailable(error)
         }
         other => other,
     })?;
     Ok(())
+}
+
+/// `message`, which quotes Tailscale's own report and so may already end its sentence, before
+/// [`SERVE_PERMISSION_HINT`].
+fn with_serve_permission_hint(message: &str) -> String {
+    format!("{}. {SERVE_PERMISSION_HINT}", message.trim_end_matches('.'))
 }
 
 fn tailscale_process_error(error: process::Error) -> Error {
@@ -888,6 +894,17 @@ mod tests {
 
     fn config(body: &str) -> ServeConfig {
         serde_json::from_str(body).unwrap()
+    }
+
+    #[test]
+    fn the_permission_hint_starts_its_own_sentence_after_tailscales_report() {
+        for report in ["Access denied", "Use 'sudo tailscale serve'."] {
+            let hinted = with_serve_permission_hint(report);
+            let hint = hinted
+                .strip_prefix(report.trim_end_matches('.'))
+                .and_then(|rest| rest.strip_prefix(". "));
+            assert_eq!(hint, Some(SERVE_PERMISSION_HINT));
+        }
     }
 
     #[test]
