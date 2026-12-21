@@ -726,19 +726,19 @@ pub(super) fn PairingForm() -> impl IntoView {
                     >
                         {t_string!(i18n, connections.reconnect)}
                     </Button>
+                    {move || {
+                        session
+                            .error
+                            .get()
+                            .map(|message| {
+                                view! {
+                                    <p role="alert" class="connection-error">
+                                        {message}
+                                    </p>
+                                }
+                            })
+                    }}
                 </Show>
-                {move || {
-                    session
-                        .error
-                        .get()
-                        .map(|message| {
-                            view! {
-                                <p role="alert" class="connection-error">
-                                    {message}
-                                </p>
-                            }
-                        })
-                }}
             </Show>
         </div>
     }
@@ -834,12 +834,24 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
                                 }
                             })}
                         {move || {
+                            session
+                                .error
+                                .get()
+                                .map(|message| {
+                                    view! {
+                                        <p role="alert" class="connection-code-notice">
+                                            {message}
+                                        </p>
+                                    }
+                                })
+                        }}
+                        {move || {
                             paste_message()
                                 .map(|message| {
                                     view! {
                                         <p
                                             role="alert"
-                                            class="connection-paste-notice"
+                                            class="connection-code-notice"
                                             data-testid="pairing-paste-notice"
                                         >
                                             {message}

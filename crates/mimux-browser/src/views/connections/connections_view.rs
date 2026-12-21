@@ -144,7 +144,10 @@ pub(crate) fn ConnectionsView(on_back: Callback<()>) -> impl IntoView {
             <AppBar
                 title=t_string!(i18n, connections.title)
                 on_back
-                guide=connections_tour::CONNECTIONS_TOUR
+                guide=Signal::derive(move || {
+                    (session.state.get() == AuthenticationState::Paired)
+                        .then_some(connections_tour::CONNECTIONS_TOUR)
+                })
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
                 <WorkspaceBoxesCard />

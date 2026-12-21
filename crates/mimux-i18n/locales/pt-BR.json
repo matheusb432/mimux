@@ -1040,7 +1040,7 @@
         "setup_not_found": "Esta configuração não existe mais."
       },
       "connections": {
-        "pairing_invalid": "O código de pareamento é inválido, expirou ou já foi usado. Gere um novo código.",
+        "pairing_invalid": "Esse código está errado, expirou ou já foi usado. Execute mimux pair no computador para gerar outro.",
         "pairing_capacity_reached": "Remova um dispositivo pareado antigo ou aguarde um código de pareamento expirar antes de tentar novamente.",
         "pairing_attempts_exhausted": "Muitas tentativas de pareamento. Tente novamente em um minuto.",
         "pairing_origin_required": "Este navegador não enviou o endereço que está pareando. Abra o endereço exibido no computador e tente novamente.",
@@ -1568,7 +1568,7 @@
     "expires": "Uso único · Expira em {{time}}",
     "dismiss_notice": "OK",
     "status_connecting": "Conectando a {{computer}}…",
-    "status_connecting_description": "O Mimux está verificando {{computer}}. Até ele responder, a tela mostra o que este telefone salvou.",
+    "status_connecting_description": "O Mimux está verificando {{computer}}. Até ele responder, a tela mostra o que este celular salvou.",
     "status_reconnecting": "Reconectando a {{computer}}…",
     "status_reconnecting_description": "Verificando se {{computer}} ou seus outros computadores respondem.",
     "status_nothing_answers": "Nenhum computador responde",

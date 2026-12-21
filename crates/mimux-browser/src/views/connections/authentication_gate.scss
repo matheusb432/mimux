@@ -57,7 +57,7 @@
     }
   }
 
-  .connection-paste-notice {
+  .connection-code-notice {
     grid-column: 1 / -1;
     @include ui.type(sm);
     line-height: var(--leading-relaxed);

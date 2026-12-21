@@ -1311,9 +1311,14 @@ async fn run_without_wake_relay(artifacts: &Path, words: &Words) -> Result<()> {
             .context("without a configured wake relay, the details offer no home phone")?;
         screenshot(page, artifacts, words, "no-relay-status-details").await?;
         connections_button(page, words).click(None).await?;
-        expect(page.locator(WORKSPACE_BOXES))
+        expect(page.locator(r#"[data-connection-state="disconnected"]"#))
             .to_be_visible()
-            .await?;
+            .await
+            .context("Connections says the only computer is disconnected")?;
+        expect(page.locator(WORKSPACE_BOXES))
+            .to_have_count(0)
+            .await
+            .context("a single computer is not listed as one to move to")?;
         expect(page.locator(HOME_PHONE_LINK))
             .to_have_count(0)
             .await

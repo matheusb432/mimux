@@ -1040,7 +1040,7 @@
         "setup_not_found": "This setup no longer exists."
       },
       "connections": {
-        "pairing_invalid": "The pairing code is invalid, expired, or already used. Generate a new code.",
+        "pairing_invalid": "That code is wrong, expired or already used. Run mimux pair on your computer for a new one.",
         "pairing_capacity_reached": "Remove an old paired device or wait for a pairing code to expire before trying again.",
         "pairing_attempts_exhausted": "Too many pairing attempts. Try again in one minute.",
         "pairing_origin_required": "This browser did not send the address it is pairing with. Open the address shown on your computer and try again.",
