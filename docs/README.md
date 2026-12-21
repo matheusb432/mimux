@@ -2,7 +2,7 @@
 
 Start with [installation and setup](platform-installation.md), then [set up private access with Tailscale](tailscale-access.md) and [pair your phone](connections.md).
 
-Watch the silent demos · [Monitor a deploy across phone and desktop](demo/mimux.mp4) · [Push a commit from your phone](demo/controls.mp4) · [Coordinate two agents](demo/agents.mp4)
+Watch the silent demos · [Roll back a release from your phone](demo/mimux.mp4) · [Push a commit from your phone](demo/controls.mp4) · [Review a rollout with two agents](demo/agents.mp4)
 
 | Topic | Guides |
 | --- | --- |
