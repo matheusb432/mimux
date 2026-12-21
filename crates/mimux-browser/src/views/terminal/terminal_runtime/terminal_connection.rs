@@ -495,6 +495,17 @@ async fn run_stream(
                 report_open_failure(&connection, TerminalOpenStage::Hello);
             }
         }
+        Err(StreamOpenError::Unsupported) => {
+            if let Some(connection) = current_connection(&weak, generation) {
+                report_open_failure(&connection, TerminalOpenStage::Session);
+                connection
+                    .core
+                    .borrow_mut()
+                    .handle_input(ConnInput::Rejected);
+                apply_pending_effects(&connection);
+            }
+            return;
+        }
         Err(StreamOpenError::Refused { retry_at }) => {
             if let Some(connection) = current_connection(&weak, generation) {
                 connection

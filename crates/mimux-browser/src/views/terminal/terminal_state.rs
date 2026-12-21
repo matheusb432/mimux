@@ -31,7 +31,7 @@ use super::{
     },
     terminal_settings::terminal_settings_model::TerminalFontSize,
 };
-use crate::shared::browser_storage::local_storage;
+use crate::shared::{browser_storage::local_storage, streaming::SessionReach};
 
 pub(in crate::views::terminal) const MAX_OPEN_TERMINALS: usize = PROFILE_TERMINAL_TABS_MAX;
 
@@ -68,6 +68,10 @@ pub(in crate::views::terminal) enum TerminalFailure {
     ConnectionLost,
     /// Every automatic reconnect attempt failed.
     RetryExhausted,
+    /// Every attempt failed, and the box answers requests while no stream to it ever opened.
+    TerminalsUnreachable,
+    /// The browser lacks the transport terminal streams need.
+    WebTransportMissing,
     /// The terminal's output ended, as when its session ends or its client detaches, and its tab
     /// stays.
     TerminalClosed,
@@ -108,12 +112,17 @@ impl TerminalFailureTone {
 }
 
 impl TerminalFailure {
-    /// The failure a tab shows for a connection that failed for `failure`.
+    /// The failure a tab shows for a connection that failed for `failure`, where `reach` says
+    /// whether the page's streams get to the box at all.
     #[must_use]
-    pub const fn from_connection_failure(failure: ConnFailure) -> Self {
-        match failure {
-            ConnFailure::AttemptsSpent => Self::RetryExhausted,
-            ConnFailure::Final => Self::ConnectionLost,
+    pub const fn from_connection_failure(failure: ConnFailure, reach: SessionReach) -> Self {
+        match (failure, reach) {
+            (_, SessionReach::Unsupported) => Self::WebTransportMissing,
+            (ConnFailure::AttemptsSpent, SessionReach::Blocked) => Self::TerminalsUnreachable,
+            (ConnFailure::AttemptsSpent, SessionReach::Unanswered | SessionReach::Opened) => {
+                Self::RetryExhausted
+            }
+            (ConnFailure::Final, _) => Self::ConnectionLost,
         }
     }
 
@@ -122,8 +131,9 @@ impl TerminalFailure {
     #[must_use]
     const fn connection_failure(&self) -> ConnFailure {
         match self {
-            Self::RetryExhausted => ConnFailure::AttemptsSpent,
+            Self::RetryExhausted | Self::TerminalsUnreachable => ConnFailure::AttemptsSpent,
             Self::ConnectionLost
+            | Self::WebTransportMissing
             | Self::TerminalClosed
             | Self::Rejected(_)
             | Self::CreationFailed(_) => ConnFailure::Final,
@@ -136,6 +146,8 @@ impl TerminalFailure {
             Self::Rejected(TerminalRejection::HostUnavailable(_)) => TerminalFailureTone::Warning,
             Self::ConnectionLost
             | Self::RetryExhausted
+            | Self::TerminalsUnreachable
+            | Self::WebTransportMissing
             | Self::TerminalClosed
             | Self::CreationFailed(_)
             | Self::Rejected(
@@ -229,6 +241,14 @@ pub(in crate::views::terminal) fn terminal_failure_message(
             gateway = gateway,
             attempts_max = RECONNECT_ATTEMPTS_MAX
         ),
+        TerminalFailure::TerminalsUnreachable => td_string!(
+            locale,
+            terminal_errors.terminals_unreachable,
+            gateway = gateway
+        ),
+        TerminalFailure::WebTransportMissing => {
+            td_string!(locale, terminal_errors.webtransport_missing).to_owned()
+        }
         TerminalFailure::Rejected(error) => terminal_rejection_message(locale, error, device_time),
         TerminalFailure::CreationFailed(TerminalCreationFailure::CheckoutMissing {
             project,
@@ -1826,6 +1846,20 @@ mod tests {
                 TerminalFailure::TerminalClosed,
                 "The terminal closed",
                 "O terminal fechou",
+            ),
+            (
+                TerminalFailure::TerminalsUnreachable,
+                "gus answers, but its terminals can't be reached. Run mimux doctor there to check \
+                 the firewall.",
+                "gus responde, mas não dá para alcançar os terminais dele. Execute mimux doctor \
+                 nele para verificar o firewall.",
+            ),
+            (
+                TerminalFailure::WebTransportMissing,
+                "This browser can't show terminals because it lacks WebTransport. Update it or use \
+                 another browser.",
+                "Este navegador não mostra terminais porque não tem WebTransport. Atualize-o ou \
+                 use outro navegador.",
             ),
         ] {
             let message = |locale| terminal_failure_message(locale, &failure, "gus", device_time);

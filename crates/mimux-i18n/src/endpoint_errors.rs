@@ -1104,7 +1104,7 @@ mod tests {
         );
         assert_eq!(
             message(Locale::en, Some(&detail(ErrorReason::TerminalUnavailable))),
-            "The terminal session could not be created. Try again."
+            "The terminal couldn't start. Run mimux doctor on your computer, then try again."
         );
         let invalid_host = ErrorDetail {
             host_unavailable: Some(mimux_wire::pb::TerminalHostUnavailable {
@@ -1115,12 +1115,12 @@ mod tests {
         };
         assert_eq!(
             message(Locale::en, Some(&invalid_host)),
-            "The terminal session could not be created. Try again.",
+            "The terminal couldn't start. Run mimux doctor on your computer, then try again.",
             "a host that does not decode is not named"
         );
         assert_eq!(
             message(Locale::pt_BR, None),
-            "Não foi possível criar a sessão do terminal. Tente novamente."
+            "Não foi possível iniciar o terminal. Execute mimux doctor no computador e tente de novo."
         );
     }
 
@@ -1150,7 +1150,7 @@ mod tests {
         );
         assert_eq!(
             message(Locale::en, &refused("-oProxyCommand=x")),
-            "The terminal session could not be created. Try again.",
+            "The terminal couldn't start. Run mimux doctor on your computer, then try again.",
             "a box whose name does not decode is not named"
         );
     }

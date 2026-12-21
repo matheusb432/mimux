@@ -58,6 +58,7 @@ use crate::{
         error::opaque_diagnostic,
         foreground::ForegroundContext,
         keyboard_viewport::{SoftwareKeyboardContext, SoftwareKeyboardShowing},
+        streaming::{SessionReach, session_reach},
         toast::toast_context::ToastContext,
         wire_contract::use_wire_contract_check,
     },
@@ -250,6 +251,7 @@ fn update_session_connection(
     session_name: &HostSession,
     generation: SessionGeneration,
     state: ConnState,
+    reach: SessionReach,
 ) {
     if !sessions.set_connection(session_name, generation, state) {
         return;
@@ -264,7 +266,7 @@ fn update_session_connection(
         sessions.set_failure(
             session_name,
             generation,
-            TerminalFailure::from_connection_failure(failure),
+            TerminalFailure::from_connection_failure(failure, reach),
         );
     }
 }
@@ -272,8 +274,12 @@ fn update_session_connection(
 /// What the client event log calls a failure the connection caused or the box refused.
 const fn terminal_failure_cause(failure: &TerminalFailure) -> Option<TerminalFailureCause> {
     match failure {
-        TerminalFailure::RetryExhausted => Some(TerminalFailureCause::RetriesSpent),
-        TerminalFailure::ConnectionLost => Some(TerminalFailureCause::ConnectionLost),
+        TerminalFailure::RetryExhausted | TerminalFailure::TerminalsUnreachable => {
+            Some(TerminalFailureCause::RetriesSpent)
+        }
+        TerminalFailure::ConnectionLost | TerminalFailure::WebTransportMissing => {
+            Some(TerminalFailureCause::ConnectionLost)
+        }
         TerminalFailure::Rejected(_) => Some(TerminalFailureCause::Rejected),
         TerminalFailure::CreationFailed(_) | TerminalFailure::TerminalClosed => None,
     }
@@ -294,7 +300,7 @@ fn handle_connection_state(
     }
     connection_state.set(state);
     terminal_sessions.update(|sessions| {
-        update_session_connection(sessions, session_name, generation, state);
+        update_session_connection(sessions, session_name, generation, state, session_reach());
     });
     if !matches!(state, ConnState::Failed(_)) {
         return;
@@ -896,7 +902,8 @@ mod tests {
     };
 
     use super::{
-        TerminalFailure, TerminalSessions, accepts_terminal_input, update_session_connection,
+        SessionReach, TerminalFailure, TerminalSessions, accepts_terminal_input,
+        update_session_connection,
     };
 
     #[test]
@@ -905,34 +912,56 @@ mod tests {
         let last_attempt = ConnState::Reconnecting {
             attempt: ReconnectAttempt::Fifth,
         };
-        for (before, failed, failure) in [
+        for (before, failed, reach, failure) in [
             (
                 ConnState::Connected,
                 ConnFailure::Final,
+                SessionReach::Opened,
                 TerminalFailure::ConnectionLost,
             ),
             (
                 last_attempt,
                 ConnFailure::Final,
+                SessionReach::Opened,
                 TerminalFailure::ConnectionLost,
             ),
             (
                 last_attempt,
                 ConnFailure::AttemptsSpent,
+                SessionReach::Opened,
                 TerminalFailure::RetryExhausted,
+            ),
+            (
+                last_attempt,
+                ConnFailure::AttemptsSpent,
+                SessionReach::Unanswered,
+                TerminalFailure::RetryExhausted,
+            ),
+            (
+                last_attempt,
+                ConnFailure::AttemptsSpent,
+                SessionReach::Blocked,
+                TerminalFailure::TerminalsUnreachable,
+            ),
+            (
+                ConnState::Connecting,
+                ConnFailure::Final,
+                SessionReach::Unsupported,
+                TerminalFailure::WebTransportMissing,
             ),
         ] {
             let mut sessions = TerminalSessions::default();
             sessions.open(name.clone()).unwrap();
             let generation = sessions.find(&name).unwrap().generation;
 
-            update_session_connection(&mut sessions, &name, generation, before);
-            update_session_connection(&mut sessions, &name, generation, ConnState::Failed(failed));
+            update_session_connection(&mut sessions, &name, generation, before, reach);
+            let state = ConnState::Failed(failed);
+            update_session_connection(&mut sessions, &name, generation, state, reach);
 
             assert_eq!(
                 sessions.find(&name).unwrap().failure,
                 Some(failure),
-                "{before:?} then {failed:?}"
+                "{before:?} then {failed:?}, {reach:?}"
             );
         }
     }

@@ -23,11 +23,14 @@ use prost::Message as _;
 use tonic::Status;
 use wasm_bindgen_futures::JsFuture;
 
-pub(crate) use self::session_cache::{SessionGeneration, SessionSince, StreamOpener};
 use self::{
     open_session::{OpenSession, wake},
     reconnect_backoff::SessionOpenBackoff,
     session_cache::{SessionAttempt, SessionCache, StreamMiss},
+};
+pub(crate) use self::{
+    session_cache::{SessionGeneration, SessionSince, StreamOpener},
+    session_reach::SessionReach,
 };
 use crate::shared::{
     deadline::{self, TimedOut, within},
@@ -43,6 +46,7 @@ pub(crate) mod held_feed;
 mod open_session;
 pub(crate) mod reconnect_backoff;
 mod session_cache;
+mod session_reach;
 pub(crate) mod stream_hold;
 pub(crate) mod visible_feed;
 
@@ -50,6 +54,7 @@ type SessionFuture = Shared<LocalBoxFuture<'static, Result<StreamSession, Status
 thread_local! {
     static SESSION: RefCell<SessionCache<SessionConnection>> = const { RefCell::new(SessionCache::new()) };
     static OPEN_BACKOFF: Cell<SessionOpenBackoff> = Cell::new(SessionOpenBackoff::default());
+    static REACH: Cell<SessionReach> = Cell::new(SessionReach::default());
     /// The session whose transport is ready, and who waits for it to close.
     static OPEN_SESSION: RefCell<OpenSession> = const { RefCell::new(OpenSession::new()) };
 }
@@ -60,6 +65,31 @@ fn update_open_backoff(update: impl FnOnce(&mut SessionOpenBackoff)) {
         update(&mut backoff);
         cell.set(backoff);
     });
+}
+
+fn update_reach(update: impl FnOnce(&mut SessionReach)) {
+    REACH.with(|cell| {
+        let mut reach = cell.get();
+        update(&mut reach);
+        cell.set(reach);
+    });
+}
+
+/// Notes a session that did not open, `answered` once the box replied to its request.
+fn note_open_failure(answered: bool) {
+    update_open_backoff(|backoff| backoff.record_failure(now_ms()));
+    if !answered {
+        update_reach(SessionReach::record_unanswered);
+    }
+}
+
+/// Whether stream sessions reach the box the app calls, for a failure to say what to do.
+pub(crate) fn session_reach() -> SessionReach {
+    if webtransport_available() {
+        REACH.with(Cell::get)
+    } else {
+        SessionReach::Unsupported
+    }
 }
 
 /// Lets the next subscription try a failed session again at once, as when the page returns or the
@@ -179,11 +209,13 @@ impl SessionConnection {
         crate::shared::client_events::note_session_opening(generation, &client.gateway_machine());
         let transport = Rc::new(RefCell::new(None));
         let opening_transport = Rc::clone(&transport);
+        let answered = Rc::new(Cell::new(false));
+        let opening_answered = Rc::clone(&answered);
         let (abort, registration) = futures_util::future::AbortHandle::new_pair();
         let future = async move {
             let opened = futures_util::future::Abortable::new(
                 Box::pin(bounded(
-                    open_session(client, generation, opening_transport),
+                    open_session(client, generation, opening_transport, opening_answered),
                     STREAM_CONNECTION_OPEN_TIMEOUT_MS,
                 )),
                 registration,
@@ -191,8 +223,11 @@ impl SessionConnection {
             .await;
             crate::shared::client_events::record_session_open(generation, &opened);
             match &opened {
-                Ok(Ok(_)) => update_open_backoff(SessionOpenBackoff::record_success),
-                Ok(Err(_)) => update_open_backoff(|backoff| backoff.record_failure(now_ms())),
+                Ok(Ok(_)) => {
+                    update_open_backoff(SessionOpenBackoff::record_success);
+                    update_reach(SessionReach::record_opened);
+                }
+                Ok(Err(_)) => note_open_failure(answered.get()),
                 // A replaced attempt says nothing about the connection.
                 Err(_) => {}
             }
@@ -246,6 +281,8 @@ enum SessionPlace {
 /// Why a stream did not open; none of these sent its open request.
 #[derive(Debug)]
 pub(crate) enum StreamOpenError {
+    /// This page cannot open sessions, so trying again cannot help.
+    Unsupported,
     /// The shared session waits before trying to open again at `retry_at`.
     Refused { retry_at: Millis },
     /// No session opened for the stream to ride on.
@@ -257,6 +294,9 @@ pub(crate) enum StreamOpenError {
 impl From<StreamOpenError> for Status {
     fn from(error: StreamOpenError) -> Self {
         match error {
+            StreamOpenError::Unsupported => {
+                Self::unavailable("This page cannot open WebTransport sessions.")
+            }
             StreamOpenError::Refused { .. } => {
                 Self::unavailable("The stream connection is waiting to retry.")
             }
@@ -325,9 +365,7 @@ impl StreamConnectionAttempt {
             SessionPlace::Refused { retry_at } => Err(StreamOpenError::Refused {
                 retry_at: *retry_at,
             }),
-            SessionPlace::Unavailable => Err(StreamOpenError::Session(Status::unavailable(
-                "This page cannot open WebTransport sessions.",
-            ))),
+            SessionPlace::Unavailable => Err(StreamOpenError::Unsupported),
         }
     }
 }
@@ -369,6 +407,7 @@ pub(crate) fn shutdown() {
         retired.close();
     }
     OPEN_SESSION.with(|open| open.borrow_mut().forget());
+    REACH.with(Cell::take);
 }
 
 /// Joins the shared session for one of `opener`'s attempts, starting the session when none is
@@ -407,6 +446,7 @@ async fn open_session(
     client: MimuxClient,
     generation: SessionGeneration,
     opening_transport: Rc<RefCell<Option<WebTransport>>>,
+    answered: Rc<Cell<bool>>,
 ) -> Result<StreamSession, Status> {
     // The bootstrap request starts at once, so it goes where the route leads now.
     let gateway = client.gateway_machine();
@@ -415,6 +455,10 @@ async fn open_session(
         .open_stream_connection(mimux_client::request(pb::OpenStreamConnectionRequest {}))
         .await?
         .into_inner();
+    // Noted here, since a refused handshake closes the transport, which aborts this attempt before
+    // its failure is seen.
+    answered.set(true);
+    update_reach(SessionReach::record_answered);
     crate::shared::client_events::note_session_bootstrapped(generation);
     crate::shared::wire_contract::report_server_contract(&bootstrap.wire_contract);
     let feed_compression = FeedCompression::offered(&bootstrap);

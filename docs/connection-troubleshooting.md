@@ -12,7 +12,7 @@ With [your own HTTPS address](connections.md#your-own-https-address), check that
 
 ## The app opens but terminals stay empty
 
-Terminals use a second, direct connection to the computer over UDP, on the same port number as Mimux, normally 7681. Tailscale Serve and HTTPS proxies don't carry it, so a firewall can block it while the page still works.
+Terminals use a second, direct connection to the computer over UDP, on the same port number as Mimux, normally 7681. Tailscale Serve and HTTPS proxies don't carry it, so a firewall can block it while the page still works. After a few tries, the terminal then says that the computer answers but its terminals can't be reached.
 
 - **Linux with ufw:** `sudo ufw allow in on tailscale0 to any port 7681 proto udp`. Tailscale's own rules normally allow it already, unless you turned them off or another firewall comes first.
 - **Windows:** in an administrator PowerShell, run the rule that `mimux doctor` prints. It has your program path, port and network profile filled in. If your network is marked public, mark it private instead of opening the port on public networks.
@@ -20,7 +20,7 @@ Terminals use a second, direct connection to the computer over UDP, on the same 
 
 `ss -lunp` on Linux shows whether Mimux is listening on that port at the computer's Tailscale address.
 
-The browser also has to support WebTransport, the web feature that carries terminals. There is no fallback, so in a browser without it the rest of the app works and terminals do not.
+The browser also has to support WebTransport, the web feature that carries terminals. There is no fallback: in a browser without it, the rest of the app works and the terminal says what is missing.
 
 ## An iPhone loses Tailscale for minutes at a time
 
