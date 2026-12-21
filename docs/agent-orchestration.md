@@ -1,8 +1,8 @@
 # Orchestrating agents across projects
 
-![Two Claude Code agents in the Mimux window: one asks the other to fix an installer, you approve the edit, and the first checks the result](demo/agents.webp)
+![Two Claude Code agents in the Mimux window: one asks the other to fix an installer, you approve the edit, and the first checks the result](demo/videos/agents.webp)
 
-[Download the video](demo/agents.mp4) (MP4, 8 MB) · [Explore the architecture](architecture.md)
+[Download the video](demo/videos/agents.mp4) (MP4, 8 MB) · [Explore the architecture](architecture.md)
 
 Orbit builds, but its installer fails, and the installer lives in another project, Forge. The video records two Claude Code sessions in the Mimux desktop window as one asks the other for the fix. It is trimmed for length, and both projects are samples.
 

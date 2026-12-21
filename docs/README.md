@@ -2,7 +2,7 @@
 
 New to Mimux? [Install it](../README.md#install-on-your-computer), [pair your phone](../README.md#pair-your-phone), then [connect Claude Code or Codex](#connect-claude-code-or-codex). The pages below go into more detail.
 
-Watch the silent demos: [Switch between phone and desktop](demo/mimux.mp4) · [Push a commit from your phone](demo/controls.mp4) · [Orchestrate agents across projects](demo/agents.mp4)
+Watch the silent demos: [Switch between phone and desktop](demo/videos/mimux.webp) · [Push a commit from your phone](phone-controls.md) · [Orchestrate agents across projects](agent-orchestration.md)
 
 | Topic | Guides |
 | --- | --- |

@@ -6,9 +6,9 @@ It runs on your own machine under your account, and there is no Mimux account to
 
 [Install](#install-on-your-computer) · [Pair your phone](#pair-your-phone) · [How it works](docs/architecture.md) · [All guides](docs/README.md)
 
-[![A Claude Code session open on a phone and on the desktop](docs/demo/mimux.jpg)](docs/demo/mimux.mp4)
+![A Claude Code session on a phone asks to roll back a release, gets approval from Home and continues on the desktop](docs/demo/videos/mimux.webp)
 
-More demos: [push a commit from your phone](docs/phone-controls.md) · [an agent asks another project's agent for a fix](docs/agent-orchestration.md)
+[Download the video](docs/demo/videos/mimux.mp4) · More demos: [push a commit from your phone](docs/phone-controls.md) · [an agent asks another project's agent for a fix](docs/agent-orchestration.md)
 
 ## Compared with tmux over SSH
 
