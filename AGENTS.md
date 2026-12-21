@@ -3,7 +3,7 @@
 Before starting work, look for `AGENTS.local.md` in the main checkout (the first path in `git worktree list`) and read it if present. This applies in linked worktrees too.
 Keep personal instructions in that ignored file.
 
-Mimux is a phone terminal and file viewer with a Rust server, a CLI and a Leptos client that renders in the browser. The server also hosts gtl's Git module and pwf's tasks module.
+Mimux is a terminal-based agentic development environment (ADE) with a Rust server, a CLI and a Leptos client that renders in the browser. The server also hosts gtl's Git module and pwf's tasks module.
 
 Use Cargo for Rust dependencies and `just` as the repository command interface.
 

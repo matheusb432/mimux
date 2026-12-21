@@ -1,26 +1,27 @@
-# Should we ship v42? A two-agent release review
+# Orchestrating agents across projects
 
-[Watch the 57-second demo](demo/agents.mp4) · [Explore the architecture](architecture.md)
+[Watch the 53-second illustrated demo](demo/agents.mp4) · [Explore the architecture](architecture.md)
 
-Version 42 is a canary release. It gets a small share of traffic while the team checks for problems. The rule is simple. Hold the rollout if more than 1% of v42 requests fail.
-
-In the demo, a lead agent asks a second Claude Code session to check the numbers without telling it what answer to expect. You can open either terminal and watch the work. When the two agree, the lead records the evidence in one task that you can read after both sessions end.
+Orbit builds successfully, but its installer lives in another project, Forge. The demo uses scripted agent dialogue to show how you can coordinate the fix. The installation failure and fix were reproduced locally with sample projects.
 
 ## Follow the handoff
 
-The agents use the Model Context Protocol (MCP) to call tools in two programs. **Mimux** manages the terminals. **pwf** keeps the assignment, its owner and the decision.
+The agents use the Model Context Protocol (MCP) to call tools in two programs. **Mimux** manages the terminals. **pwf** keeps the assignment, its owner and the result.
 
-| In the video | What to look for |
-| --- | --- |
-| **00:05 · Request** | “Coordinate a review of ATL-0001. Get a second opinion.” The lead reads the task with `task_get` and takes responsibility with `task_claim`. |
-| **00:20 · Delegation** | `agent_dispatch` starts Claude Code in a new project session, `atlas-1`. The reviewer gets the task ID and instructions. The lead keeps the claim. |
-| **00:27 · Review** | In the second tab, the reviewer reads the task and calculates error rates from `rollout.csv`. It replies in its terminal. |
-| **00:37 · Verification** | The lead reads that terminal with `session_read` and checks the original CSV independently. |
-| **00:47 · Decision** | The lead saves the decision and supporting figures with `task_update`. This completes the review without deploying anything. |
+1. **Find the mismatch.** The Orbit agent reads the task and checks the build output. The executable is in `dist/`.
+2. **Delegate to Forge.** The lead calls Mimux’s `agent_dispatch` with the tooling project ID and a prompt to check the installer. The second agent starts in Forge’s checkout.
+3. **Fix the installer.** The Forge agent reproduces the failure, changes the source path from `build/` to `dist/` and runs the installer again.
+4. **Verify from Orbit.** The lead reads the Forge terminal with `session_read`, runs the installed program with `--version` and closes the task with the result.
 
-## Try it in a practice project
+To do this with your own projects, [register both projects](cli-api.md#projects-eight-database-mutations) in Mimux. Give the lead the tooling project ID, the failing command and the check that should pass after the fix. You can inspect either session from the [Agents panel](gui/agents.md).
 
-[Connect Claude Code or Codex](README.md#connect-claude-code-or-codex) to Mimux and pwf on a computer with tmux or herdr-core and a POSIX shell. The video uses Claude Code for both sessions. Codex can lead, but the reviewer in this example needs Claude Code signed in and connected to both MCP servers. Both sessions use model quota.
+## Try a two-agent release review
+
+You can practice the same handoff in a single disposable project. In this exercise the second agent reviews evidence without editing files.
+
+Version 42 is a canary release. It gets a small share of traffic while the team checks for problems. The rule is simple. Hold the rollout if more than 1% of v42 requests fail.
+
+[Connect Claude Code or Codex](README.md#connect-claude-code-or-codex) to Mimux and pwf on a computer with tmux or herdr-core and a POSIX shell. Codex can lead, but the reviewer in this example needs Claude Code signed in and connected to both MCP servers. Both sessions use model quota.
 
 Use a [pwf project](tasks/projects.md#creating) with a disposable Git checkout and a task directory. The agents share the checkout. Asking them to leave files unchanged does not restrict their permissions.
 
@@ -44,7 +45,7 @@ pwf task add ATL 'Review the canary' --body 'Compare error rates in rollout.csv.
 
 Ask it to call Mimux’s `status` and pwf’s `task_get` for your task. Check the project, title and rule. If a tool is missing, check the registration and restart the agent.
 
-The short prompt in the video assumes the lead knows the workflow. For a fresh session, use this prompt with your project ID, task ID and an available Claude model.
+For a fresh session, use this prompt with your project ID, task ID and an available Claude model.
 
 > Coordinate a review of ATL-0001 in project ATL. Read and claim the task through pwf. Stop if someone else owns it.
 >

@@ -1,18 +1,18 @@
 # Mimux
 
-Keep your terminals on your computer and pick up the same sessions from your phone. Follow a build, inspect a diff or answer a permission request from Claude Code or Codex while you're away from your desk.
+Mimux is a **terminal-based agentic development environment (ADE)**. Run Claude Code or Codex in project terminals, delegate work across repositories and inspect the resulting Git changes. Pick up the same sessions on your phone to follow a build or answer a permission request away from your desk.
 
 [Install Mimux](#install-on-your-computer) · [Pair your phone](#pair-your-phone) · [Explore the architecture](docs/architecture.md) · [All guides](docs/README.md)
 
-| [![Should we ship v42?](docs/demo/agents.jpg)](docs/demo/agents.mp4) | [![Roll back a release from your phone](docs/demo/mimux.jpg)](docs/demo/mimux.mp4) | [![Push a commit from your phone](docs/demo/controls.jpg)](docs/demo/controls.mp4) |
+| [![Orchestrating agents across projects](docs/demo/agents.jpg)](docs/demo/agents.mp4) | [![Switch between phone and desktop](docs/demo/mimux.jpg)](docs/demo/mimux.mp4) | [![Push a commit from your phone](docs/demo/controls.jpg)](docs/demo/controls.mp4) |
 | :---: | :---: | :---: |
-| [▶ Two-agent review · 0:57](docs/demo/agents.mp4) | [▶ Rollback · 0:47](docs/demo/mimux.mp4) | [▶ Git controls · 0:58](docs/demo/controls.mp4) |
+| [▶ Across projects · 0:53](docs/demo/agents.mp4) | [▶ Switch devices · 0:38](docs/demo/mimux.mp4) | [▶ Git controls · 0:58](docs/demo/controls.mp4) |
 
-## Ask for a second opinion
+## Coordinate agents across projects
 
-Should version 42 roll out to more users? In the first demo, one agent claims the review and asks a second agent to check the error rate in a separate terminal. The lead checks the original data and records the decision in the task. You can inspect both sessions and read the verdict later without replaying the conversation.
+Your app builds, but the installer fails. In the first demo, an agent in the app project asks an agent in the tooling project to fix the installer. The first agent reads the reply, runs the installed app and records the result in the task. You can open either terminal to see what happened.
 
-[Try the review with sample data](docs/agent-orchestration.md) or [see how the agents use terminal and task tools](docs/architecture.md).
+[Follow the illustrated handoff](docs/agent-orchestration.md) or [see how agents use terminal and task tools](docs/architecture.md).
 
 ## Try it on your computer
 
