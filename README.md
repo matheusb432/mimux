@@ -1,5 +1,7 @@
 # Mimux
 
+**English** · [Português (Brasil)](README.pt-BR.md)
+
 Mimux is a **terminal-based agentic development environment (ADE)**. Run Claude Code or Codex in project terminals on your computer, then open the same sessions on your phone to follow a build, answer a permission request or push a commit.
 
 It runs on your own machine under your account, and there is no Mimux account to create.

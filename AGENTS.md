@@ -69,6 +69,7 @@ Read the instructions in the crate you're changing and the guide for the behavio
 
 ## Maintaining agent docs
 
+`README.pt-BR.md` translates `README.md`. Update both in the same change.
 Update the owning instruction or guide when a change alters its contract, source path, or verification procedure.
 Keep each rule in one place and link to it elsewhere.
 Link to source for flags, schemas, defaults, limits, and dependency policy instead of copying their values.

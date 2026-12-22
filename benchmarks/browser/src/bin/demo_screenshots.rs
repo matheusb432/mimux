@@ -1,13 +1,14 @@
 //! Writes screenshots of `mimux-server demo` for the README, in headless Chromium: Home at phone
-//! size with the sample agents, a sample project's terminal, a file preview, and a project's
-//! terminal in a desktop-sized window.
+//! size with the sample agents in English and Brazilian Portuguese, a sample project's terminal, a
+//! file preview, and a project's terminal in a desktop-sized window.
 //!
 //! The demo runs as people run it, under a home and temporary directory of its own, and its setup
-//! link pairs the phone-sized browser; the desktop-sized one takes that browser's cookie.
+//! link pairs the phone-sized browser; each later one takes the cookie of the browser before it.
 //!
 //! `just demo-screenshots` builds the debug application and runs it; it writes `home.png`,
-//! `terminal.png`, `files.png`, and `desktop.png`, and on failure the page's screenshot and
-//! accessibility tree, under the directory its first argument names, `.artifacts/demo/` by default.
+//! `home.pt-BR.png`, `terminal.png`, `files.png`, and `desktop.png`, and on failure the page's
+//! screenshot and accessibility tree, under the directory its first argument names,
+//! `.artifacts/demo/` by default.
 
 use std::{
     fs,
@@ -94,6 +95,22 @@ async fn capture(link: &str, artifacts: &Path) -> Result<()> {
     captured?;
     closed?;
     let cookies = cookies.context("reading the paired browser's cookie")?;
+    let origin = link.split_once('#').map_or(link, |(origin, _)| origin);
+    let portuguese = browser::open_with(|options| {
+        options
+            .viewport(PHONE)
+            .device_scale_factor(PIXEL_RATIO)
+            .locale("pt-BR".to_owned())
+    })
+    .await?;
+    portuguese.context.add_cookies(&cookies).await?;
+    let captured = capture_home_in_portuguese(&portuguese.page, origin, artifacts).await;
+    keep_failure(&portuguese.page, artifacts, "portuguese", captured.is_err()).await;
+    let cookies = portuguese.context.cookies(None).await;
+    let closed = portuguese.close().await;
+    captured?;
+    closed?;
+    let cookies = cookies.context("reading the Portuguese browser's cookie")?;
     let desktop = browser::open_with(|options| {
         options
             .viewport(DESKTOP)
@@ -103,7 +120,6 @@ async fn capture(link: &str, artifacts: &Path) -> Result<()> {
     })
     .await?;
     desktop.context.add_cookies(&cookies).await?;
-    let origin = link.split_once('#').map_or(link, |(origin, _)| origin);
     let captured = capture_desktop(&desktop.page, origin, artifacts).await;
     keep_failure(&desktop.page, artifacts, "desktop", captured.is_err()).await;
     let closed = desktop.close().await;
@@ -131,6 +147,12 @@ async fn capture_phone(page: &Page, link: &str, artifacts: &Path) -> Result<()> 
     ))
     .await?;
     screenshot(page, artifacts, "files").await
+}
+
+async fn capture_home_in_portuguese(page: &Page, origin: &str, artifacts: &Path) -> Result<()> {
+    page.goto(origin, None).await?;
+    visible(button(page, "Permitir uma vez")).await?;
+    screenshot(page, artifacts, "home.pt-BR").await
 }
 
 async fn capture_desktop(page: &Page, origin: &str, artifacts: &Path) -> Result<()> {
