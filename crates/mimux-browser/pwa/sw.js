@@ -1,4 +1,4 @@
-const CACHE_VERSION = '2026-11-03-local-apps';
+const CACHE_VERSION = '2026-12-21-first-release';
 const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
 const FILE_ICON_CACHE_VERSION = 'catppuccin-1.26.0-material-5.38.1-catalog-1';
 const FILE_ICON_CACHE = `mimux-file-icons-${FILE_ICON_CACHE_VERSION}`;

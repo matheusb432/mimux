@@ -4576,7 +4576,7 @@ dependencies = [
 
 [[package]]
 name = "gtl-application"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "cqrsy",
@@ -4601,7 +4601,7 @@ dependencies = [
 
 [[package]]
 name = "gtl-cli"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4623,7 +4623,7 @@ dependencies = [
 
 [[package]]
 name = "gtl-client"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "gtl-models",
  "gtl-stage-trace",
@@ -4640,7 +4640,7 @@ dependencies = [
 
 [[package]]
 name = "gtl-infra"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4675,7 +4675,7 @@ dependencies = [
 
 [[package]]
 name = "gtl-models"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "dunce",
  "error-meta",
@@ -4691,7 +4691,7 @@ dependencies = [
 
 [[package]]
 name = "gtl-parser"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "nutype",
  "similar",
@@ -4714,7 +4714,7 @@ dependencies = [
 
 [[package]]
 name = "gtl-server"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "directories",
@@ -4745,14 +4745,14 @@ dependencies = [
 
 [[package]]
 name = "gtl-stage-trace"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "gtl-tests"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -4781,7 +4781,7 @@ dependencies = [
 
 [[package]]
 name = "gtl-tui"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -4799,7 +4799,7 @@ dependencies = [
 
 [[package]]
 name = "gtl-wire"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "gtl-models",
  "nutype",
@@ -7740,7 +7740,7 @@ dependencies = [
 
 [[package]]
 name = "mimux"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "mimux-cli",
@@ -7758,7 +7758,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-android"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -7790,7 +7790,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-application"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "cqrsy",
@@ -7811,7 +7811,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-ast-parser"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
  "tree-sitter",
@@ -7836,7 +7836,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-benchmarks"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -7870,7 +7870,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-browser"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -7925,7 +7925,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-browser-benchmarks"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7955,7 +7955,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-cli"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anstyle",
  "anyhow",
@@ -7994,7 +7994,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-client"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8031,11 +8031,11 @@ dependencies = [
 
 [[package]]
 name = "mimux-codex-locks"
-version = "0.38.0"
+version = "0.1.0"
 
 [[package]]
 name = "mimux-gui"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "bitflags 2.13.0",
@@ -8084,7 +8084,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-gui-tests"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -8123,7 +8123,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-i18n"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "leptos",
  "leptos-use-locales",
@@ -8136,7 +8136,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-infra"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -8183,7 +8183,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-local-transport"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "directories",
@@ -8204,7 +8204,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-mcp"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "futures-util",
  "jiff",
@@ -8223,7 +8223,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-migrator"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "sqlx",
@@ -8232,7 +8232,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-models"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "fuzzy-matcher",
  "jiff",
@@ -8248,7 +8248,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-native-service"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "directories",
  "libc",
@@ -8260,7 +8260,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-pet"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -8282,7 +8282,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-replica-application"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "cqrsy",
@@ -8292,7 +8292,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-replica-infra"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -8303,14 +8303,14 @@ dependencies = [
 
 [[package]]
 name = "mimux-replica-models"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "mimux-server"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8379,7 +8379,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-terminal-engine"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "bitflags 2.13.0",
  "libc",
@@ -8389,7 +8389,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-terminal-oracle"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -8414,7 +8414,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-terminal-renderer"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "bitflags 2.13.0",
  "bytemuck",
@@ -8436,7 +8436,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-test-features"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "syn 3.0.3",
@@ -8444,15 +8444,15 @@ dependencies = [
 
 [[package]]
 name = "mimux-transport"
-version = "0.38.0"
+version = "0.1.0"
 
 [[package]]
 name = "mimux-ui-contracts"
-version = "0.38.0"
+version = "0.1.0"
 
 [[package]]
 name = "mimux-wake-on-lan"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "mimux-application",
@@ -8462,7 +8462,7 @@ dependencies = [
 
 [[package]]
 name = "mimux-wire"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "jiff",
@@ -10278,7 +10278,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-app"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "pwf-cli",
@@ -10289,7 +10289,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-application"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "askama",
@@ -10311,7 +10311,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-cli"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anstyle",
  "anyhow",
@@ -10338,7 +10338,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-client"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "atomic-write-file",
@@ -10361,7 +10361,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-infra"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "atomic-write-file",
@@ -10392,7 +10392,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-land"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "pwf-client",
@@ -10404,14 +10404,14 @@ dependencies = [
 
 [[package]]
 name = "pwf-marker-sections"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "pwf-mcp"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "mimux-codex-locks",
@@ -10428,7 +10428,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-models"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "jiff",
  "nutype",
@@ -10437,7 +10437,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-nvim"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -10452,14 +10452,14 @@ dependencies = [
 
 [[package]]
 name = "pwf-search"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "pwf-text-query",
 ]
 
 [[package]]
 name = "pwf-server"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "directories",
@@ -10489,7 +10489,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-tests"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anstyle",
  "anyhow",
@@ -10522,7 +10522,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-text-query"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "memchr",
  "nucleo-matcher",
@@ -10532,7 +10532,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-tui"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -10555,7 +10555,7 @@ dependencies = [
 
 [[package]]
 name = "pwf-wire"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "prost",
@@ -15099,7 +15099,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.38.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
